@@ -3,9 +3,14 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/business.dart';
 import '../../models/product.dart';
 import '../../core/app_theme.dart';
+import '../../core/responsive.dart';
+import '../../services/follow_service.dart';
+import '../../services/profile_service.dart';
+import '../../widgets/feed_video_player.dart';
 import '../messages/chat_screen.dart';
 import '../discover/product_detail_screen.dart';
 import '../map/map_screen.dart';
+import 'follow_list_screen.dart';
 
 class BusinessProfileScreen extends StatefulWidget {
   final Business business;
@@ -18,13 +23,21 @@ class BusinessProfileScreen extends StatefulWidget {
 
 class _BusinessProfileScreenState extends State<BusinessProfileScreen> with TickerProviderStateMixin {
   final _supabase = Supabase.instance.client;
+  final _followService = FollowService();
+  final _profileService = ProfileService();
   late TabController _tabController;
   int _postCount = 0;
   bool _isLoadingStats = true;
   bool _isLoadingProducts = true;
   List<Product> _businessProducts = [];
   late Business _fullBusiness;
-  late final RealtimeChannel _productsChannel;
+  RealtimeChannel? _productsChannel;
+  bool _isFollowing = false;
+  bool _isFollowLoading = false;
+  int _realFollowers = 0;
+  int _realFollowing = 0;
+  String? _ownerAvatarUrl;
+  String? _ownerDisplayName;
 
   @override
   void initState() {
@@ -33,14 +46,68 @@ class _BusinessProfileScreenState extends State<BusinessProfileScreen> with Tick
     _fullBusiness = widget.business;
     _fetchFullBusinessAndStats();
     _fetchProducts();
+    _fetchFollowState();
     _setupRealtime();
   }
 
+  Future<void> _fetchFollowState() async {
+    final ownerId = _fullBusiness.userId.isNotEmpty ? _fullBusiness.userId : widget.business.userId;
+    if (ownerId.isEmpty) return;
+    try {
+      final cnt = await _followService.followersCount(ownerId);
+      final fng = await _followService.followingCount(ownerId);
+      final prof = await _profileService.fetchProfile(ownerId);
+      if (mounted) setState(() {
+        _realFollowers = cnt;
+        _realFollowing = fng;
+        _ownerAvatarUrl = prof?.avatarUrl;
+        _ownerDisplayName = prof?.displayName;
+      });
+      final me = _supabase.auth.currentUser?.id;
+      if (me == null || me == ownerId) return;
+      final isF = await _followService.isFollowing(ownerId);
+      if (mounted) setState(() => _isFollowing = isF);
+    } catch (_) {}
+  }
+
+  void _openFollowList(bool followers) {
+    final ownerId = _fullBusiness.userId.isNotEmpty ? _fullBusiness.userId : widget.business.userId;
+    if (ownerId.isEmpty) return;
+    Navigator.push(context, MaterialPageRoute(builder: (_) => FollowListScreen(userId: ownerId, displayName: _fullBusiness.name, showFollowers: followers)));
+  }
+
+  Future<void> _toggleFollow() async {
+    final ownerId = _fullBusiness.userId.isNotEmpty ? _fullBusiness.userId : widget.business.userId;
+    final me = _supabase.auth.currentUser?.id;
+    if (me == null) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please sign in'))); return; }
+    if (ownerId == me) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot follow yourself'))); return; }
+    setState(()=> _isFollowLoading = true);
+    final wasFollowing = _isFollowing;
+    // Optimistic update
+    if (mounted) setState(() { _isFollowing = !wasFollowing; _realFollowers += !wasFollowing ? 1 : -1; });
+    try {
+      final nowFollowing = await _followService.toggleFollow(ownerId);
+      if (mounted && nowFollowing != !wasFollowing) {
+        // Correct if server differs
+        setState(() { _isFollowing = nowFollowing; _realFollowers += nowFollowing ? 1 : -1; if (!wasFollowing && !nowFollowing) _realFollowers--; });
+      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(nowFollowing ? 'Following ${_fullBusiness.name}' : 'Unfollowed'), backgroundColor: nowFollowing ? Colors.green : Colors.grey.shade700));
+      // Refresh counts from DB to ensure correctness after reload
+      _fetchFollowState();
+    } catch (e) {
+      // Revert optimistic
+      if (mounted) setState(() { _isFollowing = wasFollowing; _realFollowers += wasFollowing ? 1 : -1; });
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Follow failed: $e')));
+    } finally { if (mounted) setState(()=> _isFollowLoading = false); }
+  }
+
   void _setupRealtime() {
-    _productsChannel = _supabase.channel('public:products:business_profile').onPostgresChanges(
+    // Filter to this business to avoid global firehose
+    _productsChannel = _supabase.channel('public:products:business:${widget.business.id}').onPostgresChanges(
       event: PostgresChangeEvent.all,
       schema: 'public',
       table: 'products',
+      filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'business_id', value: widget.business.id),
       callback: (payload) {
         if (mounted) {
           _fetchFullBusinessAndStats(); 
@@ -67,13 +134,27 @@ class _BusinessProfileScreenState extends State<BusinessProfileScreen> with Tick
 
   Future<List<Product>> _fetchBusinessProductsList() async {
     try {
-      final response = await _supabase
+      // Prefer business_id, fallback to user_id for legacy data
+      var response = await _supabase
           .from('products')
           .select()
-          .eq('user_id', widget.business.id)
+          .eq('business_id', widget.business.id)
           .order('created_at', ascending: false);
-      
-      return (response as List).map((p) => Product.fromMap(p)).toList();
+      var list = (response as List).map((p) => Product.fromMap(p)).toList();
+      if (list.isEmpty) {
+        // Fallback: some products may only have user_id (owner's id)
+        // Try to fetch via business owner's user_id if available
+        final ownerId = _fullBusiness.id; // business id may equal user_id in legacy
+        if (ownerId.isNotEmpty) {
+          try {
+            final fallback = await _supabase.from('products').select().eq('user_id', ownerId).order('created_at', ascending: false).limit(20);
+            final fbList = (fallback as List).map((p) => Product.fromMap(p)).toList();
+            // Only use fallback if business_id query was truly empty and fallback has data with matching businessName
+            if (fbList.isNotEmpty) list = fbList;
+          } catch (_) {}
+        }
+      }
+      return list;
     } catch (_) {
       return [];
     }
@@ -81,7 +162,7 @@ class _BusinessProfileScreenState extends State<BusinessProfileScreen> with Tick
 
   @override
   void dispose() {
-    _supabase.removeChannel(_productsChannel);
+    if (_productsChannel != null) _supabase.removeChannel(_productsChannel!);
     _tabController.dispose();
     super.dispose();
   }
@@ -96,12 +177,28 @@ class _BusinessProfileScreenState extends State<BusinessProfileScreen> with Tick
           .maybeSingle();
 
       if (businessData != null) {
-        setState(() {
-          _fullBusiness = Business.fromMap(businessData);
-        });
+        if (mounted) {
+          setState(() {
+            _fullBusiness = Business.fromMap(businessData);
+          });
+        }
       }
 
-      // Fetch post (product) count
+      // Fetch post (product) count - prefer business_id
+      try {
+        final productsResponse = await _supabase
+            .from('products')
+            .select('id')
+            .eq('business_id', widget.business.id);
+        if (mounted) {
+          setState(() {
+            _postCount = (productsResponse as List).length;
+            _isLoadingStats = false;
+          });
+        }
+        return;
+      } catch (_) {}
+
       final productsResponse = await _supabase
           .from('products')
           .select('id')
@@ -114,23 +211,8 @@ class _BusinessProfileScreenState extends State<BusinessProfileScreen> with Tick
         });
       }
     } catch (e) {
-      // Fallback for missing business_id column
-      try {
-        final productsResponse = await _supabase
-            .from('products')
-            .select('id')
-            .eq('user_id', widget.business.id);
-        
-        if (mounted) {
-          setState(() {
-            _postCount = (productsResponse as List).length;
-            _isLoadingStats = false;
-          });
-        }
-      } catch (_) {
-        if (mounted) {
-          setState(() => _isLoadingStats = false);
-        }
+      if (mounted) {
+        setState(() => _isLoadingStats = false);
       }
     }
   }
@@ -139,192 +221,135 @@ class _BusinessProfileScreenState extends State<BusinessProfileScreen> with Tick
     return _businessProducts;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.black),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: Text(
-          _fullBusiness.name,
-          style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w900, fontSize: 18),
-        ),
-        centerTitle: true,
-        actions: [
-          IconButton(icon: const Icon(Icons.share_outlined, color: Colors.black), onPressed: () {}),
-          IconButton(icon: const Icon(Icons.more_horiz_rounded, color: Colors.black), onPressed: () {}),
-        ],
-      ),
-      body: NestedScrollView(
-        headerSliverBuilder: (context, innerBoxIsScrolled) => [
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Profile Identity Header
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.grey.shade100, width: 1),
-                        ),
-                        child: CircleAvatar(
-                          radius: 40,
-                          backgroundColor: Colors.grey.shade100,
-                          backgroundImage: NetworkImage(_fullBusiness.logoUrl),
-                          child: _fullBusiness.logoUrl.isEmpty 
-                              ? Text(_fullBusiness.name.substring(0, 1).toUpperCase(), 
-                                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold))
-                              : null,
-                        ),
-                      ),
-                      const SizedBox(width: 24),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Text(_fullBusiness.name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
-                                if (_fullBusiness.isVerified) ...[
-                                  const SizedBox(width: 4),
-                                  const Icon(Icons.verified, color: Colors.blue, size: 18),
-                                ],
-                              ],
-                            ),
-                            Text(_fullBusiness.category, style: TextStyle(color: Colors.grey.shade600, fontWeight: FontWeight.w600)),
-                            const SizedBox(height: 4),
-                            Row(
-                              children: [
-                                const Icon(Icons.location_on, size: 14, color: Colors.grey),
-                                const SizedBox(width: 4),
-                                Expanded(
-                                  child: Text(
-                                    _fullBusiness.location, 
-                                    style: const TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.w600),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  Text(_fullBusiness.description, style: const TextStyle(fontSize: 14, height: 1.4, color: Colors.black87)),
-                  const SizedBox(height: 24),
-
-                  // Store Stats Row
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      _buildStatItem(_isLoadingStats ? '...' : _postCount.toString(), 'Products'),
-                      _buildStatItem('4.9', 'Rating'),
-                      _buildStatItem(_fullBusiness.followers.toString(), 'Followers'),
-                      _buildStatItem('~2h', 'Response'),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-
-                  // Primary Store Actions
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: () {
-                            Navigator.push(
-                              context, 
-                              MaterialPageRoute(
-                                builder: (context) => ChatScreen(
-                                  otherParticipantName: _fullBusiness.name,
-                                  otherParticipantId: widget.business.id,
-                                )
-                              )
-                            );
-                          },
-                          icon: const Icon(Icons.chat_bubble_outline_rounded),
-                          label: const Text('Message'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.primary,
-                            minimumSize: const Size(0, 52),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      InkWell(
-                        onTap: () => Navigator.push(
-                          context, 
-                          MaterialPageRoute(builder: (context) => MapScreen(targetBusiness: _fullBusiness))
-                        ),
-                        child: Container(
-                          height: 52,
-                          width: 52,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF1F3F5),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: const Icon(Icons.directions_outlined),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Container(
-                        height: 52,
-                        width: 52,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF1F3F5),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: const Icon(Icons.person_add_outlined),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                ],
+  Widget _buildHeaderContent() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: Colors.grey.shade100, width: 1)),
+                child: CircleAvatar(
+                  radius: 40,
+                  backgroundColor: Colors.grey.shade100,
+                  backgroundImage: _fullBusiness.logoUrl.isNotEmpty ? NetworkImage(_fullBusiness.logoUrl) : null,
+                  onBackgroundImageError: _fullBusiness.logoUrl.isNotEmpty ? (_, __) {} : null,
+                  child: _fullBusiness.logoUrl.isEmpty ? Text(_fullBusiness.name.isNotEmpty ? _fullBusiness.name.substring(0, 1).toUpperCase() : '?', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)) : null,
+                ),
               ),
-            ),
-          ),
-          SliverPersistentHeader(
-            pinned: true,
-            delegate: _StickyTabBarDelegate(
-              child: Container(
-                color: Colors.white,
-                child: TabBar(
-                  controller: _tabController,
-                  indicatorColor: AppTheme.primary,
-                  indicatorWeight: 3,
-                  labelColor: AppTheme.primary,
-                  unselectedLabelColor: Colors.grey,
-                  labelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
-                  tabs: const [
-                    Tab(text: 'SHOP'),
-                    Tab(text: 'POSTS'),
-                    Tab(text: 'ABOUT'),
+              const SizedBox(width: 24),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [Text(_fullBusiness.name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900)), if (_fullBusiness.isVerified) ...[const SizedBox(width: 4), const Icon(Icons.verified, color: Colors.blue, size: 18)]]),
+                    Text(_fullBusiness.category, style: TextStyle(color: Colors.grey.shade600, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 4),
+                    Row(children: [const Icon(Icons.location_on, size: 14, color: Colors.grey), const SizedBox(width: 4), Expanded(child: Text(_fullBusiness.location, style: const TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis))]),
                   ],
                 ),
               ),
-            ),
+            ],
           ),
+          const SizedBox(height: 20),
+          Text(_fullBusiness.description, style: const TextStyle(fontSize: 14, height: 1.4, color: Colors.black87)),
+          const SizedBox(height: 24),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              _buildStatItem(_isLoadingStats ? '...' : _postCount.toString(), 'Products'),
+              GestureDetector(onTap: ()=> _openFollowList(true), child: _buildStatItem(_realFollowers.toString(), 'Followers')),
+              GestureDetector(onTap: ()=> _openFollowList(false), child: _buildStatItem(_realFollowing.toString(), 'Following')),
+              _buildStatItem('4.9', 'Rating'),
+            ],
+          ),
+          const SizedBox(height: 24),
+          Row(
+            children: [
+              Expanded(child: ElevatedButton.icon(onPressed: () {
+                final currentUserId = _supabase.auth.currentUser?.id;
+                final ownerId = _fullBusiness.userId.isNotEmpty ? _fullBusiness.userId : widget.business.userId;
+                if (currentUserId == null) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please sign in to message'))); return; }
+                if (ownerId.isEmpty) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Seller not found'))); return; }
+                if (ownerId == currentUserId) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You cannot message yourself'))); return; }
+                Navigator.push(context, MaterialPageRoute(builder: (_) => ChatScreen(otherParticipantName: _fullBusiness.name, otherParticipantId: ownerId)));
+              }, icon: const Icon(Icons.chat_bubble_outline_rounded), label: const Text('Message'), style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primary, minimumSize: const Size(0, 52), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))))),
+              const SizedBox(width: 12),
+              InkWell(onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => MapScreen(targetBusiness: _fullBusiness))), child: Container(height: 52, width: 52, decoration: BoxDecoration(color: const Color(0xFFF1F3F5), borderRadius: BorderRadius.circular(14)), child: const Icon(Icons.directions_outlined))),
+              const SizedBox(width: 12),
+              _buildFollowButton(),
+            ],
+          ),
+          const SizedBox(height: 24),
         ],
-        body: TabBarView(
-          controller: _tabController,
-          children: [
-            _buildShopTab(),
-            _buildPostsTab(),
-            _buildAboutTab(),
-          ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDesktop = Responsive.isDesktop(context);
+    return Scaffold(
+      backgroundColor: isDesktop ? const Color(0xFFF8F9FA) : Colors.white,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        leading: IconButton(icon: const Icon(Icons.arrow_back, color: Colors.black), onPressed: () => Navigator.pop(context)),
+        title: Text(_fullBusiness.name, style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w900, fontSize: 18)),
+        centerTitle: true,
+        actions: [IconButton(icon: const Icon(Icons.share_outlined, color: Colors.black), onPressed: () {}), IconButton(icon: const Icon(Icons.more_horiz_rounded, color: Colors.black), onPressed: () {})],
+      ),
+      body: isDesktop
+          ? Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1100),
+                child: NestedScrollView(
+                  headerSliverBuilder: (context, innerBoxIsScrolled) => [
+                    SliverToBoxAdapter(child: DesktopCard(margin: const EdgeInsets.fromLTRB(16, 16, 16, 12), child: _buildHeaderContent())),
+                    SliverPersistentHeader(pinned: true, delegate: _StickyTabBarDelegate(child: Container(margin: const EdgeInsets.symmetric(horizontal: 16), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey.shade100)), child: TabBar(controller: _tabController, indicatorColor: AppTheme.primary, indicatorWeight: 3, labelColor: AppTheme.primary, unselectedLabelColor: Colors.grey, labelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13), tabs: const [Tab(text: 'SHOP'), Tab(text: 'POSTS'), Tab(text: 'ABOUT')])))),
+                  ],
+                  body: Container(margin: const EdgeInsets.symmetric(horizontal: 16), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey.shade100)), child: TabBarView(controller: _tabController, children: [_buildShopTab(), _buildPostsTab(), _buildAboutTab()])),
+                ),
+              ),
+            )
+          : NestedScrollView(
+              headerSliverBuilder: (context, innerBoxIsScrolled) => [
+                SliverToBoxAdapter(child: _buildHeaderContent()),
+                SliverPersistentHeader(pinned: true, delegate: _StickyTabBarDelegate(child: Container(color: Colors.white, child: TabBar(controller: _tabController, indicatorColor: AppTheme.primary, indicatorWeight: 3, labelColor: AppTheme.primary, unselectedLabelColor: Colors.grey, labelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13), tabs: const [Tab(text: 'SHOP'), Tab(text: 'POSTS'), Tab(text: 'ABOUT')])))),
+              ],
+              body: TabBarView(controller: _tabController, children: [_buildShopTab(), _buildPostsTab(), _buildAboutTab()]),
+            ),
+    );
+  }
+
+  Widget _buildFollowButton() {
+    final me = _supabase.auth.currentUser?.id;
+    final ownerId = _fullBusiness.userId.isNotEmpty ? _fullBusiness.userId : widget.business.userId;
+    final isSelf = me != null && me == ownerId;
+    if (isSelf) {
+      // Own profile: show management option instead of follow (per PART 6)
+      return const SizedBox.shrink();
+    }
+    final isFollowing = _isFollowing;
+    return Expanded(
+      child: SizedBox(
+        height: 52,
+        child: ElevatedButton.icon(
+          onPressed: _isFollowLoading ? null : _toggleFollow,
+          icon: _isFollowLoading
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : Icon(isFollowing ? Icons.check_rounded : Icons.person_add_rounded, size: 18),
+          label: Text(isFollowing ? 'Following' : 'Follow', style: const TextStyle(fontWeight: FontWeight.w800)),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: isFollowing ? const Color(0xFFF1F3F5) : AppTheme.primary,
+            foregroundColor: isFollowing ? Colors.black87 : Colors.white,
+            side: isFollowing ? BorderSide(color: Colors.grey.shade300) : BorderSide.none,
+            elevation: 0,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          ),
         ),
       ),
     );
@@ -346,14 +371,14 @@ class _BusinessProfileScreenState extends State<BusinessProfileScreen> with Tick
     if (_businessProducts.isEmpty) {
       return _buildEmptyState('Nothing in the shop yet', 'This business hasn\'t added any products.');
     }
-
+    final isDesktop = MediaQuery.of(context).size.width >= 1100;
     return GridView.builder(
-      padding: const EdgeInsets.all(20),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
+      padding: EdgeInsets.all(isDesktop ? 24 : 20),
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: isDesktop ? 4 : 2,
         crossAxisSpacing: 16,
         mainAxisSpacing: 20,
-        childAspectRatio: 0.65,
+        childAspectRatio: isDesktop ? 0.72 : 0.65,
       ),
       itemCount: _businessProducts.length,
       itemBuilder: (context, index) => _ShopProductCard(
@@ -478,17 +503,19 @@ class _ShopProductCard extends StatelessWidget {
           Expanded(
             child: ClipRRect(
               borderRadius: BorderRadius.circular(20),
-              child: Image.network(
-                product.imageUrl, 
-                fit: BoxFit.cover,
-                width: double.infinity,
-                gaplessPlayback: true,
-                errorBuilder: (context, error, stackTrace) => Container(
-                  color: Colors.grey.shade50,
-                  width: double.infinity,
-                  child: const Icon(Icons.broken_image_outlined, color: Colors.grey),
-                ),
-              ),
+              child: product.isVideo
+                  ? _VideoThumb(product: product)
+                  : Image.network(
+                      product.imageUrl,
+                      fit: BoxFit.cover,
+                      width: double.infinity,
+                      gaplessPlayback: true,
+                      errorBuilder: (context, error, stackTrace) => Container(
+                        color: Colors.grey.shade50,
+                        width: double.infinity,
+                        child: const Icon(Icons.broken_image_outlined, color: Colors.grey),
+                      ),
+                    ),
             ),
           ),
           const SizedBox(height: 10),
@@ -501,6 +528,21 @@ class _ShopProductCard extends StatelessWidget {
           Text('Available today', style: TextStyle(color: Colors.green.shade700, fontSize: 10, fontWeight: FontWeight.w800)),
         ],
       ),
+    );
+  }
+}
+
+class _VideoThumb extends StatelessWidget {
+  final Product product;
+  const _VideoThumb({required this.product});
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        FeedVideoPlayer(videoUrl: product.videoUrl!, play: false),
+        Center(child: Container(padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: Colors.black45, shape: BoxShape.circle), child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 28))),
+      ],
     );
   }
 }

@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:http/http.dart' as http;
 import '../../core/app_theme.dart';
 import '../../core/geoapify_config.dart';
+import '../../core/responsive.dart';
 import '../../models/business.dart';
 import '../../models/product.dart';
 import '../discover/product_detail_screen.dart';
@@ -524,8 +525,80 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
 
   // --- UI BUILDERS ---
 
+  Widget _buildDesktopMap(BuildContext context) {
+    return Row(
+      children: [
+        Container(
+          width: 380,
+          color: Colors.white,
+          child: Column(
+            children: [
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(children: [_buildSearchOverlayDesktop(), const SizedBox(height: 12), _buildCategoryChipsDesktop()]),
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                child: Row(children: [const Text('Nearby Businesses', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)), const Spacer(), Text('${_filteredProducts.length} found', style: const TextStyle(color: Colors.grey, fontSize: 12))]),
+              ),
+              Expanded(
+                child: _allProducts.isEmpty
+                    ? _buildNoShopsInDatabaseState(ScrollController())
+                    : (_filteredProducts.isEmpty ? _buildEmptyState(ScrollController()) : ListView.builder(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4), itemCount: _filteredProducts.length, itemBuilder: (c, i) => _ExploreShopCard(product: _filteredProducts[i], distance: _getDistanceString(_filteredProducts[i]), onTap: () => _selectProduct(_filteredProducts[i])))),
+              ),
+            ],
+          ),
+        ),
+        const VerticalDivider(width: 1),
+        Expanded(
+          child: Stack(children: [
+            FlutterMap(
+              mapController: _mapController,
+              options: MapOptions(initialCenter: const LatLng(-6.7924, 39.2026), initialZoom: 12.0, onTap: (_, __) { if (_externalSearchResults.isNotEmpty) setState(() => _externalSearchResults = []); }),
+              children: [
+                TileLayer(urlTemplate: GeoapifyConfig.getTileUrl(_currentStyle), userAgentPackageName: 'com.example.victory'),
+                if (_routePoints.isNotEmpty) PolylineLayer(polylines: [Polyline(points: _routePoints, color: AppTheme.primary, strokeWidth: 6.0, borderColor: Colors.white, borderStrokeWidth: 2.0)]),
+                MarkerLayer(markers: [if (_currentPosition != null) Marker(point: LatLng(_currentPosition!.latitude, _currentPosition!.longitude), width: 60, height: 60, child: _UserLocationMarker(isLocating: _isLocating)), ..._groupedMarkers]),
+              ],
+            ),
+            if (_navigationActive) _buildNavigationPanel(),
+            Positioned(right: 16, bottom: 24, child: Column(children: [_mapControlBtn(icon: _currentStyle == 'osm-carto' ? Icons.layers_rounded : Icons.map_rounded, onTap: () => setState(() => _currentStyle = _currentStyle == 'osm-carto' ? 'dark-matter' : 'osm-carto')), const SizedBox(height: 12), _mapControlBtn(icon: Icons.add_rounded, onTap: () => _mapController.move(_mapController.camera.center, _mapController.camera.zoom + 1)), const SizedBox(height: 12), _mapControlBtn(icon: Icons.remove_rounded, onTap: () => _mapController.move(_mapController.camera.center, _mapController.camera.zoom - 1)), const SizedBox(height: 12), _mapControlBtn(icon: Icons.my_location_rounded, color: AppTheme.primary, iconColor: Colors.white, onTap: _moveToCurrentLocation)])),
+            if (_isRouting) Positioned.fill(child: Container(color: Colors.black12, child: const Center(child: Card(child: Padding(padding: EdgeInsets.symmetric(horizontal: 24, vertical: 16), child: Row(mainAxisSize: MainAxisSize.min, children: [CircularProgressIndicator(strokeWidth: 3), SizedBox(width: 16), Text('Finding best route...', style: TextStyle(fontWeight: FontWeight.bold))])))))),
+            if (_isLoading) Container(color: Colors.white, child: const Center(child: CircularProgressIndicator(color: AppTheme.primary))),
+          ]),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSearchOverlayDesktop() {
+    return Container(
+      decoration: BoxDecoration(color: const Color(0xFFF8F9FA), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey.shade200)),
+      child: TextField(
+        controller: _searchController, onChanged: _search,
+        decoration: InputDecoration(hintText: 'Search area, business...', prefixIcon: const Icon(Icons.search_rounded, color: AppTheme.primary, size: 20), border: InputBorder.none, contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12), suffixIcon: _isSearching ? const Padding(padding: EdgeInsets.all(12), child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))) : null),
+      ),
+    );
+  }
+
+  Widget _buildCategoryChipsDesktop() {
+    final categories = ['All', 'Food', 'Fashion', 'Electronics', 'Beauty', 'Services'];
+    return SizedBox(
+      height: 36,
+      child: ListView.builder(scrollDirection: Axis.horizontal, itemCount: categories.length, itemBuilder: (c, i) {
+        final cat = categories[i]; final sel = _selectedCategory == cat;
+        return Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(label: Text(cat, style: TextStyle(fontSize: 12, fontWeight: sel ? FontWeight.w800 : FontWeight.w600, color: sel ? Colors.white : Colors.black87)), selected: sel, onSelected: (_) => setState(() { _selectedCategory = cat; _applyFilters(); }), selectedColor: AppTheme.primary, backgroundColor: const Color(0xFFF1F3F5), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))));
+      }),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (Responsive.isDesktop(context)) {
+      return Scaffold(backgroundColor: Colors.white, body: _buildDesktopMap(context));
+    }
     return Scaffold(
       backgroundColor: Colors.white,
       body: Stack(
@@ -844,50 +917,168 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
     return DraggableScrollableSheet(
       key: _sheetKey,
       controller: _sheetController,
-      initialChildSize: 0.15,
+      initialChildSize: 0.22,
       minChildSize: 0.15,
       maxChildSize: 0.85,
+      snap: true,
+      snapSizes: const [0.15, 0.5, 0.85],
+      snapAnimationDuration: const Duration(milliseconds: 250),
       builder: (context, scrollController) {
         return Container(
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
-            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 20, offset: const Offset(0, -5))],
+            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.08), blurRadius: 20, offset: const Offset(0, -5))],
           ),
           child: Column(
             children: [
-              const SizedBox(height: 10),
-              Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey.shade200, borderRadius: BorderRadius.circular(2))),
-              const SizedBox(height: 12),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24),
-                child: Row(
-                  children: [
-                    const Text('Nearby Businesses', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
-                    const Spacer(),
-                    Text('${_filteredProducts.length} found', style: const TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.w600)),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: _allProducts.isEmpty
-                  ? _buildNoShopsInDatabaseState(scrollController)
-                  : (_filteredProducts.isEmpty 
-                      ? _buildEmptyState(scrollController)
-                      : ListView.builder(
-                          controller: scrollController,
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                          itemCount: _filteredProducts.length,
-                          itemBuilder: (context, index) {
-                            final product = _filteredProducts[index];
-                            return _ExploreShopCard(
-                              product: product,
-                              distance: _getDistanceString(product),
-                              onTap: () => _selectProduct(product),
+              // Drag handle + tappable area — entire header responds to drag/tap/mouse
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  // Toggle between collapsed and expanded on tap (works on web mouse)
+                  final current = _sheetController.isAttached ? _sheetController.size : 0.15;
+                  final target = current < 0.4 ? 0.85 : 0.15;
+                  _sheetController.animateTo(target, duration: const Duration(milliseconds: 300), curve: Curves.easeOutCubic);
+                },
+                onVerticalDragUpdate: (details) {
+                  if (!_sheetController.isAttached) return;
+                  final delta = -details.delta.dy / MediaQuery.of(context).size.height;
+                  final next = (_sheetController.size + delta).clamp(0.15, 0.85);
+                  _sheetController.jumpTo(next);
+                },
+                onVerticalDragEnd: (details) {
+                  if (!_sheetController.isAttached) return;
+                  final velocity = details.primaryVelocity ?? 0;
+                  final size = _sheetController.size;
+                  double target;
+                  if (velocity < -500) {
+                    target = 0.85;
+                  } else if (velocity > 500) {
+                    target = 0.15;
+                  } else {
+                    if (size < 0.3) target = 0.15;
+                    else if (size < 0.68) target = 0.5;
+                    else target = 0.85;
+                  }
+                  _sheetController.animateTo(target, duration: const Duration(milliseconds: 300), curve: Curves.easeOutCubic);
+                },
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.grab,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 10, 24, 4),
+                    child: Column(
+                      children: [
+                        Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2))),
+                        const SizedBox(height: 12),
+                        // Collapsed: Nearby X  |  Expanded: Nearby + X nearby businesses
+                        AnimatedBuilder(
+                          animation: _sheetController,
+                          builder: (context, _) {
+                            final size = _sheetController.isAttached ? _sheetController.size : 0.22;
+                            final isCollapsed = size < 0.3;
+                            final count = _filteredProducts.length;
+                            if (isCollapsed) {
+                              // Spec: Collapsed shows "Nearby 1" as single line
+                              return Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text('Nearby $count', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+                                  const SizedBox(width: 8),
+                                  Icon(count == 0 ? Icons.location_off_rounded : Icons.expand_less_rounded, size: 18, color: Colors.grey.shade500),
+                                ],
+                              );
+                            }
+                            return Column(
+                              children: [
+                                Row(
+                                  children: [
+                                    const Text('Nearby', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+                                    const Spacer(),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      decoration: BoxDecoration(color: const Color(0xFFF1F3F5), borderRadius: BorderRadius.circular(100)),
+                                      child: Text('$count found', style: TextStyle(color: Colors.grey.shade700, fontSize: 12, fontWeight: FontWeight.w700)),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    count == 0
+                                        ? 'No nearby businesses'
+                                        : '$count nearby business${count == 1 ? '' : 'es'}',
+                                    style: TextStyle(color: Colors.grey.shade600, fontSize: 12, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ],
                             );
                           },
-                        )),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const Divider(height: 1, color: Color(0xFFF1F3F5)),
+              const SizedBox(height: 8),
+              Expanded(
+                child: _isLoading
+                    ? ListView(
+                        controller: scrollController,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: [
+                          const SizedBox(height: 32),
+                          Center(child: CircularProgressIndicator(color: AppTheme.primary)),
+                          const SizedBox(height: 16),
+                          Center(child: Text('Finding nearby businesses...', style: TextStyle(color: Colors.grey.shade600, fontSize: 13, fontWeight: FontWeight.w600))),
+                        ],
+                      )
+                    : _currentPosition == null
+                        ? ListView(
+                            controller: scrollController,
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+                                child: Column(
+                                  children: [
+                                    Icon(Icons.location_off_rounded, size: 48, color: Colors.orange.shade300),
+                                    const SizedBox(height: 12),
+                                    const Text('Location unavailable', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                                    const SizedBox(height: 8),
+                                    Text('Enable location to see nearby businesses', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
+                                    const SizedBox(height: 16),
+                                    ElevatedButton.icon(
+                                      onPressed: _checkLocationPermission,
+                                      icon: const Icon(Icons.my_location_rounded, size: 18),
+                                      label: const Text('Enable Location'),
+                                      style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primary, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          )
+                        : _allProducts.isEmpty
+                            ? _buildNoShopsInDatabaseState(scrollController)
+                            : (_filteredProducts.isEmpty
+                                ? _buildEmptyState(scrollController)
+                                : ListView.builder(
+                                    controller: scrollController,
+                                    physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                    itemCount: _filteredProducts.length,
+                                    itemBuilder: (context, index) {
+                                      final product = _filteredProducts[index];
+                                      return _ExploreShopCard(
+                                        product: product,
+                                        distance: _getDistanceString(product),
+                                        onTap: () => _selectProduct(product),
+                                      );
+                                    },
+                                  )),
               ),
             ],
           ),
@@ -913,7 +1104,7 @@ class _MapScreenState extends State<MapScreen> with TickerProviderStateMixin {
             ),
             const SizedBox(height: 12),
             const Text(
-              'We couldn\'t find any registered businesses with location data. Be the first to add your shop on City Mall!',
+              'We couldn\'t find any registered businesses with location data. Be the first to add your shop on Mova!',
               textAlign: TextAlign.center,
               style: TextStyle(color: Colors.grey, height: 1.5),
             ),
@@ -1057,8 +1248,9 @@ class _BusinessMarker extends StatelessWidget {
               child: CircleAvatar(
                 radius: 16,
                 backgroundColor: Colors.grey.shade100,
-                backgroundImage: NetworkImage(imageUrl),
-                onBackgroundImageError: (_, __) => const Icon(Icons.storefront, size: 16),
+                backgroundImage: imageUrl.isNotEmpty ? NetworkImage(imageUrl) : null,
+                onBackgroundImageError: imageUrl.isNotEmpty ? (_, __) { debugPrint('Marker image error'); } : null,
+                child: imageUrl.isEmpty ? const Icon(Icons.storefront, size: 14) : null,
               ),
             ),
           ),

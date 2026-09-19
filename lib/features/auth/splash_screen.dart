@@ -44,19 +44,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
   }
 
   Future<void> _initializeApp() async {
-    // 1. Initialize Supabase if not already done
-    try {
-      if (Supabase.instance.client.auth.currentSession == null) {
-        // This check is a bit tricky if not initialized, Supabase.instance will throw.
-      }
-    } catch (_) {
-      await Supabase.initialize(
-        url: SupabaseConfig.url,
-        anonKey: SupabaseConfig.anonKey,
-      );
-    }
-
-    // 2. Wait for animation to feel premium
+    // 1. Wait for animation to feel premium
     await Future.delayed(const Duration(milliseconds: 2000));
     if (!mounted) return;
 
@@ -113,25 +101,41 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                     ),
                   ),
                   const SizedBox(height: 24),
-                  // City Mall Identity
-                  const Text(
-                    'City Mall',
-                    style: TextStyle(
-                      fontSize: 42,
-                      fontWeight: FontWeight.w900,
-                      color: AppTheme.primary,
-                      letterSpacing: -1.5,
-                    ),
+                  // mova identity
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      const Text(
+                        'mova',
+                        style: TextStyle(
+                          fontSize: 44,
+                          fontWeight: FontWeight.w900,
+                          color: AppTheme.primary,
+                          letterSpacing: -2.0,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: const BoxDecoration(
+                          color: AppTheme.primary,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Your city. Your businesses. Your marketplace.',
+                    'Shop • Discover • Connect',
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.grey.shade600,
-                      letterSpacing: 0.2,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.grey.shade500,
+                      letterSpacing: 1.4,
                     ),
                   ),
                 ],

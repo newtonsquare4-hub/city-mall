@@ -2,10 +2,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:geolocator/geolocator.dart';
 import '../core/groq_config.dart';
-import '../models/product.dart';
-import '../models/business.dart';
+import '../core/location_hierarchy.dart';
 import '../models/post.dart';
 import '../models/search_query.dart';
 import '../models/ai_search_result.dart';
@@ -22,17 +20,20 @@ class AiSearchService {
       // 1. AI Interprets query to extract structured intent and parameters
       final searchQuery = await _interpretQuery(query, locationContext);
       
-      // 2. PRIMARY SOURCE: Search City Mall's own Supabase data first
-      List<AiSearchResult> cityMallResults = [];
+      // 2. PRIMARY SOURCE: Search Mova's own Supabase data first
+      List<AiSearchResult> movaResults = [];
       if (searchQuery.intent == SearchIntent.productSearch || searchQuery.intent == SearchIntent.businessSearch) {
-        final posts = await _searchCityMall(searchQuery, locationContext);
-        cityMallResults = posts.map((p) => AiSearchResult.fromPost(p)).toList();
+        movaResults = await _performDeepMovaSearch(searchQuery, locationContext);
       }
 
-      // 3. SECONDARY SOURCE: Use Serper for ADDITIONAL web information
-      // We trigger this if City Mall results are low, or if the intent is general knowledge/comparison
+      // 3. SECONDARY SOURCE: Advanced Web Search as Fallback/Enrichment
       List<AiSearchResult> webResults = [];
-      bool shouldSearchWeb = cityMallResults.length < 3 || 
+      
+      // Heuristic: Search web if Mova results are low, or if intent requires general knowledge/comparison
+      bool hasGoodMovaResults = movaResults.any((r) => r.matchType == MatchType.exact || r.matchType == MatchType.close);
+      
+      bool shouldSearchWeb = !hasGoodMovaResults || 
+                            movaResults.length < 2 ||
                             searchQuery.intent == SearchIntent.generalKnowledge || 
                             searchQuery.intent == SearchIntent.comparison;
                             
@@ -40,135 +41,112 @@ class AiSearchService {
         webResults = await _webSearch.search(searchQuery);
       }
 
-      // 4. Grounded Summary: AI explains the real findings from both sources
-      final summary = await _generateSummary(query, cityMallResults, webResults);
+      // 4. Grounded Summary: AI explains the findings from both sources accurately
+      final summary = await _generateSummary(query, movaResults, webResults);
 
       return SearchResultSet(
-        cityMallResults: cityMallResults,
+        movaResults: movaResults,
         webResults: webResults,
         aiSummary: summary,
       );
     } catch (e) {
       debugPrint('AI Search Orchestration Error: $e');
       return SearchResultSet(
-        cityMallResults: [],
+        movaResults: [],
         webResults: [],
         aiSummary: "I encountered an error while searching. Please try again later.",
       );
     }
   }
 
-  Future<SearchResultSet> searchByImage(String imagePath) async {
+  /// Implements multi-pass search across Supabase with relevance ranking
+  Future<List<AiSearchResult>> _performDeepMovaSearch(SearchQuery query, Map<String, dynamic>? locationContext) async {
+    final List<AiSearchResult> allResults = [];
+    final Set<String> seenIds = {};
+    
+    final keywords = (query.keywords ?? query.rawQuery).trim();
+    if (keywords.isEmpty) return [];
+
     try {
-      // 1. Vision AI: Understand what's in the image
-      // For this implementation, we'll use a Groq-compatible vision model if available, 
-      // or describe the image using a multi-modal endpoint.
-      // Since Groq model in GroqConfig might not be multi-modal, we'll simulate the extraction 
-      // or use a placeholder that describes a search based on visual attributes.
-      
-      final visualAttributes = await _analyzeImage(imagePath);
-      
-      // 2. Map visual attributes to a structured search
-      final query = "Products matching: ${visualAttributes['description']}";
-      return search(query: query);
-    } catch (e) {
-      debugPrint('Image Search Error: $e');
-      return SearchResultSet(cityMallResults: [], webResults: [], aiSummary: "I couldn't analyze that image. Please try again.");
-    }
-  }
-
-  Future<Map<String, dynamic>> _analyzeImage(String path) async {
-    // In a real production app, we would send the bytes to a vision model (GPT-4o, Claude 3.5, etc.)
-    // For this redesign, we'll implement the structured request to an AI vision provider.
-    // Simulating visual understanding for now to focus on the UI/UX flow.
-    await Future.delayed(const Duration(seconds: 1));
-    return {
-      'description': 'fashionable item', // This would be dynamic
-      'category': 'Fashion',
-    };
-  }
-
-  Future<List<Post>> _searchCityMall(SearchQuery query, Map<String, dynamic>? locationContext) async {
-    try {
-      final searchTerm = (query.keywords ?? query.rawQuery).trim();
-      debugPrint('--- AI SEARCH PIPELINE ---');
-      debugPrint('USER QUERY: "${query.rawQuery}"');
-      debugPrint('EXTRACTED KEYWORDS: "$searchTerm"');
-      
-      if (searchTerm.isEmpty) return [];
-
-      var sbQuery = _supabase.from('products').select('*, businesses(*)');
-      
-      // Respect visibility rules
-      sbQuery = sbQuery.or('visibility.eq.home_discover,visibility.is.null');
-
-      if (query.category != null && query.category!.isNotEmpty) {
-        sbQuery = sbQuery.ilike('category', '%${query.category}%');
-      }
-      if (query.maxPrice != null && query.maxPrice! > 0) {
-        sbQuery = sbQuery.lte('price', query.maxPrice!);
-      }
-      if (query.location != null && query.location!.isNotEmpty) {
-        sbQuery = sbQuery.ilike('location', '%${query.location}%');
-      }
-
-      // Construct a sophisticated OR filter including title, name, description, etc.
-      // We search for the keyword in title, name, description, business_name, category, and location
-      String orFilter = 'title.ilike.%$searchTerm%,name.ilike.%$searchTerm%,description.ilike.%$searchTerm%,business_name.ilike.%$searchTerm%,category.ilike.%$searchTerm%,location.ilike.%$searchTerm%';
-      
-      if (query.color != null && query.color!.isNotEmpty) {
-        orFilter += ',title.ilike.%${query.color}%,description.ilike.%${query.color}%';
-      }
-      if (query.brand != null && query.brand!.isNotEmpty) {
-        orFilter += ',title.ilike.%${query.brand}%,business_name.ilike.%${query.brand}%';
-      }
-
-      sbQuery = sbQuery.or(orFilter);
-
-      final response = await sbQuery.order('created_at', ascending: false).limit(20);
-      List<Post> posts = (response as List).map((p) => Post.fromMap(p)).toList();
-
-      // Fallback: If no results found with full searchTerm, try searching by individual words
-      if (posts.isEmpty && searchTerm.contains(' ')) {
-        final words = searchTerm.split(' ').where((w) => w.length > 2).toList();
-        if (words.isNotEmpty) {
-          debugPrint('FALLBACK: Searching for individual words: $words');
-          var fallbackQuery = _supabase.from('products').select('*, businesses(*)');
-          fallbackQuery = fallbackQuery.or('visibility.eq.home_discover,visibility.is.null');
-          
-          String fallbackOr = words.map((w) => 'title.ilike.%$w%,name.ilike.%$w%').join(',');
-          final fallbackRes = await fallbackQuery.or(fallbackOr).limit(10);
-          posts = (fallbackRes as List).map((p) => Post.fromMap(p)).toList();
+      // Pass 1: Exact Title/Category match
+      final exactPosts = await _fetchFromSupabase(query, locationContext, matchType: 'exact');
+      for (var p in exactPosts) {
+        if (seenIds.add(p.product.id)) {
+          allResults.add(AiSearchResult.fromPost(p, matchType: MatchType.exact));
         }
       }
-      
-      debugPrint('SUPABASE RESULTS: ${posts.length} matches found.');
-      if (posts.isNotEmpty) {
-        debugPrint('MATCHED PRODUCTS: ${posts.map((p) => "${p.product.name} (${p.product.id})").join(', ')}');
+
+      // Pass 2: Close matches (ilike keywords in title)
+      if (allResults.length < 5) {
+        final closePosts = await _fetchFromSupabase(query, locationContext, matchType: 'close');
+        for (var p in closePosts) {
+          if (seenIds.add(p.product.id)) {
+            allResults.add(AiSearchResult.fromPost(p, matchType: MatchType.close));
+          }
+        }
       }
 
-      // Simple Distance Ranking if user coordinates are available
-      if (locationContext != null && 
-          locationContext['latitude'] != null && 
-          locationContext['longitude'] != null) {
-        final userLat = locationContext['latitude'] as double;
-        final userLng = locationContext['longitude'] as double;
-
-        posts.sort((a, b) {
-          if (a.product.latitude == null || a.product.longitude == null) return 1;
-          if (b.product.latitude == null || b.product.longitude == null) return -1;
-          
-          final distA = Geolocator.distanceBetween(userLat, userLng, a.product.latitude!, a.product.longitude!);
-          final distB = Geolocator.distanceBetween(userLat, userLng, b.product.latitude!, b.product.longitude!);
-          return distA.compareTo(distB);
-        });
+      // Pass 3: Related matches (broad keywords in description/category)
+      if (allResults.length < 10) {
+        final relatedPosts = await _fetchFromSupabase(query, locationContext, matchType: 'related');
+        for (var p in relatedPosts) {
+          if (seenIds.add(p.product.id)) {
+            allResults.add(AiSearchResult.fromPost(p, matchType: MatchType.related));
+          }
+        }
       }
 
-      return posts.take(12).toList();
+      return allResults;
     } catch (e) {
-      debugPrint('City Mall Database Search Error: $e');
+      debugPrint('Mova Deep Search Error: $e');
       return [];
     }
+  }
+
+  Future<List<Post>> _fetchFromSupabase(SearchQuery query, Map<String, dynamic>? locationContext, {required String matchType}) async {
+    final keywords = (query.keywords ?? query.rawQuery).trim();
+    var sbQuery = _supabase.from('products').select('*, businesses(*)');
+    
+    // Visibility constraint
+    sbQuery = sbQuery.or('visibility.eq.home_discover,visibility.is.null');
+
+    // Price Filter
+    if (query.maxPrice != null && query.maxPrice! > 0) {
+      sbQuery = sbQuery.lte('price', query.maxPrice!);
+    }
+    if (query.minPrice != null && query.minPrice! > 0) {
+      sbQuery = sbQuery.gte('price', query.minPrice!);
+    }
+
+    // Location Filter
+    final searchLocation = query.location ?? locationContext?['area'];
+    if (searchLocation != null && searchLocation.isNotEmpty) {
+      final filterValues = LocationHierarchy.getFilterValues(searchLocation);
+      if (filterValues.isNotEmpty) {
+        final orFilter = filterValues.map((v) => 'location.ilike.%$v%').join(',');
+        sbQuery = sbQuery.or(orFilter);
+      }
+    }
+
+    // Category Filter
+    if (query.category != null && query.category!.isNotEmpty) {
+      sbQuery = sbQuery.ilike('category', '%${query.category}%');
+    }
+
+    // Keyword Filter based on match pass
+    if (matchType == 'exact') {
+      sbQuery = sbQuery.or('title.ilike.$keywords,name.ilike.$keywords');
+    } else if (matchType == 'close') {
+      sbQuery = sbQuery.or('title.ilike.%$keywords%,name.ilike.%$keywords%');
+    } else {
+      // Related: search description or brand
+      String filter = 'description.ilike.%$keywords%,category.ilike.%$keywords%';
+      if (query.brand != null) filter += ',business_name.ilike.%${query.brand}%';
+      sbQuery = sbQuery.or(filter);
+    }
+
+    final response = await sbQuery.order('created_at', ascending: false).limit(10);
+    return (response as List).map((p) => Post.fromMap(p)).toList();
   }
 
   Future<SearchQuery> _interpretQuery(String query, Map<String, dynamic>? locationContext) async {
@@ -183,32 +161,29 @@ class AiSearchService {
         'messages': [
           {
             'role': 'system',
-            'content': '''You are a search intent extractor for City Mall.
-            Analyze the user's query and extract parameters into JSON.
+            'content': '''You are a shopping assistant for Mova marketplace in Tanzania.
+            Extract intent and parameters into JSON.
             Valid intents: "product_search", "business_search", "general_knowledge", "comparison".
-            Context: ${locationContext != null ? jsonEncode(locationContext) : 'Unknown location'}.
-            Previous context: ${_lastContext != null ? jsonEncode(_lastContext) : 'None'}.
             
-            RULES:
-            - "product_search": User looking for specific items (e.g. "red shoes", "iphone 13").
-            - "business_search": User looking for shops/brands (e.g. "bakery", "Kariakoo Electronics").
-            - "general_knowledge": Information not in a marketplace (e.g. "how to clean suede").
-            - "comparison": Comparing multiple products or prices.
+            EXTRACT:
+            - category: product type (e.g. "Smartphone", "Sneakers")
+            - max_price: numeric (convert "500k" to 500000)
+            - min_price: numeric
+            - brand: requested brand if any
+            - color: requested color
+            - location: specific area if mentioned (e.g. "Kawe", "Mbezi")
+            - query: optimized keywords for database search (singular, no fluff)
             
-            EXTRACTING "query":
-            - Return ONLY the primary noun or product name (e.g. "burger", "shoes").
-            - Remove conversational filler (e.g. "do you have", "find me a").
-            - Use singular form where possible.
-            
-            Return JSON ONLY:
+            JSON ONLY:
             {
               "intent": string,
               "category": string|null,
               "brand": string|null,
               "color": string|null,
+              "min_price": number|null,
               "max_price": number|null,
               "location": string|null,
-              "query": string (concise product/keyword for database search)
+              "query": string
             }'''
           },
           {
@@ -230,17 +205,21 @@ class AiSearchService {
     throw Exception('Query interpretation failed');
   }
 
-  Future<String> _generateSummary(String originalQuery, List<AiSearchResult> cm, List<AiSearchResult> web) async {
-    if (cm.isEmpty && web.isEmpty) {
-      return "I couldn't find any matching products or information on City Mall or the web right now.";
+  Future<String> _generateSummary(String originalQuery, List<AiSearchResult> mova, List<AiSearchResult> web) async {
+    if (mova.isEmpty && web.isEmpty) {
+      return "I couldn't find any matching products on Mova or the web for \"$originalQuery\". Try different keywords or check our Discover section.";
     }
 
     final context = {
-      "city_mall_inventory": cm.map((r) => {"title": r.title, "price": r.price, "business": r.sourceName}).toList(),
-      "external_web_info": web.map((r) => {"title": r.title, "source": r.sourceName}).toList(),
+      "mova_results": mova.map((r) => {
+        "title": r.title, 
+        "price": r.price, 
+        "business": r.sourceName,
+        "location": r.location,
+        "match": r.matchType.name
+      }).toList(),
+      "web_info": web.map((r) => {"title": r.title, "source": r.sourceName}).toList(),
     };
-
-    debugPrint('AI CONTEXT (Inventory matches): ${jsonEncode(context["city_mall_inventory"])}');
 
     final response = await http.post(
       Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
@@ -253,21 +232,21 @@ class AiSearchService {
         'messages': [
           {
             'role': 'system',
-            'content': '''You are a helpful AI grounded in REAL search results from City Mall.
+            'content': '''You are Mova Shopping Assistant. 
+            Grounded in REAL results from Mova marketplace and secondary web info.
             
-            PRIORITY: 
-            1. City Mall products are PRIMARY. If they exist, mention them first as being available in-app.
-            2. Web results are SECONDARY/ADDITIONAL info. Use them for context or if City Mall has no stock.
+            STRICT RULES:
+            1. PRIORITIZE Mova products. If they exist, describe them as "available on Mova".
+            2. Distinguish between Exact, Close, and Related matches.
+            3. NEVER invent products or businesses. If Mova results are empty, say so.
+            4. Web results are "external recommendations" or "additional findings".
+            5. Be helpful but concise.
             
-            Summarize findings for: "$originalQuery".
-            - Be concise, professional, and trustworthy.
-            - Distinguish between what is "on City Mall" and what was found "online".
-            - Do NOT invent products not in the result list.
-            - If City Mall has no matches, say so clearly before giving web info.'''
+            Query: "$originalQuery"'''
           },
           {
             'role': 'user',
-            'content': 'Results JSON: ${jsonEncode(context)}',
+            'content': 'Data: ${jsonEncode(context)}',
           }
         ],
       }),
@@ -277,6 +256,6 @@ class AiSearchService {
       final data = jsonDecode(response.body);
       return data['choices'][0]['message']['content'];
     }
-    return "I found some options for you. Check the City Mall listings and web recommendations below.";
+    return "I found some results for you. Check the Mova listings and external findings below.";
   }
 }

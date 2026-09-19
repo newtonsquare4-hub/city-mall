@@ -15,6 +15,7 @@ class Business {
   final String? openingHours;
   final double? latitude;
   final double? longitude;
+  final String userId;
 
   Business({
     required this.id,
@@ -33,6 +34,7 @@ class Business {
     this.openingHours,
     this.latitude,
     this.longitude,
+    this.userId = '',
   });
 
   factory Business.fromMap(Map<String, dynamic> map) {
@@ -53,6 +55,7 @@ class Business {
       openingHours: map['opening_hours'],
       latitude: map['latitude']?.toDouble(),
       longitude: map['longitude']?.toDouble(),
+      userId: map['user_id']?.toString() ?? '',
     );
   }
 

@@ -5,6 +5,7 @@ import '../../core/app_theme.dart';
 import '../../models/product.dart';
 import '../../models/ai_search_result.dart';
 import '../../models/search_result.dart';
+import '../../core/responsive.dart';
 import '../../services/ai_search_service.dart';
 import '../../services/location_service.dart';
 import '../discover/product_detail_screen.dart';
@@ -74,7 +75,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
     try {
       final currentLocation = _locationService.getCurrentLocation();
       
-      if (mounted) setState(() => _loadingStatus = 'Searching City Mall products...');
+      if (mounted) setState(() => _loadingStatus = 'Searching Mova products...');
       
       final results = await _aiSearchService.search(
         query: query,
@@ -97,7 +98,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
         setState(() {
           _isSearching = false;
           _searchResult = SearchResultSet(
-            cityMallResults: [],
+            movaResults: [],
             webResults: [],
             aiSummary: "I encountered an error connecting to our search engines. Please try again.",
           );
@@ -129,7 +130,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
         setState(() {
           _isSearching = false;
           _searchResult = SearchResultSet(
-            cityMallResults: [],
+            movaResults: [],
             webResults: [],
             aiSummary: "I couldn't analyze the image. Please try again with a clearer photo.",
           );
@@ -140,8 +141,9 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isDesktop = Responsive.isDesktop(context);
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: isDesktop ? const Color(0xFFF8F9FA) : Colors.white,
       appBar: AppBar(
         backgroundColor: Colors.white,
         elevation: 0,
@@ -149,30 +151,35 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
           icon: const Icon(Icons.close_rounded, color: Colors.black),
           onPressed: () => Navigator.pop(context),
         ),
-        title: const Text('Ask City AI', style: TextStyle(color: Colors.black, fontWeight: FontWeight.w900, fontSize: 20)),
+        title: const Text('Ask Mova AI', style: TextStyle(color: Colors.black, fontWeight: FontWeight.w900, fontSize: 20)),
         centerTitle: true,
       ),
-      body: SingleChildScrollView(
-        physics: const BouncingScrollPhysics(),
-        child: Column(
-          children: [
-            // 1. Hero UI (Only if no results and not searching)
-            if (!_isSearching && _searchResult == null) _buildHero(),
-
-            // 2. Search Box (Always visible except when loading)
-            if (!_isSearching) _buildSearchBox(),
-
-            // 3. Main Content
-            if (_isSearching) _buildLoadingState(),
-            if (!_isSearching && _searchResult != null) _buildSearchResults(),
-            
-            if (!_isSearching && _searchResult == null) ...[
-              _buildSuggestedSearches(),
-              _buildRecentSearches(),
-            ],
-
-            const SizedBox(height: 100),
-          ],
+      body: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: isDesktop ? 860 : double.infinity),
+          child: Container(
+            margin: isDesktop ? const EdgeInsets.all(24) : EdgeInsets.zero,
+            decoration: isDesktop ? BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.grey.shade100), boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 16, offset: const Offset(0, 4))]) : null,
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
+              child: Padding(
+                padding: isDesktop ? const EdgeInsets.all(24) : EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    if (!_isSearching && _searchResult == null) _buildHero(),
+                    if (!_isSearching) _buildSearchBox(),
+                    if (_isSearching) _buildLoadingState(),
+                    if (!_isSearching && _searchResult != null) _buildSearchResults(),
+                    if (!_isSearching && _searchResult == null) ...[
+                      _buildSuggestedSearches(),
+                      _buildRecentSearches(),
+                    ],
+                    const SizedBox(height: 40),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -320,12 +327,13 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
 
   Widget _buildSearchResults() {
     final results = _searchResult!;
+    final isDesktop = Responsive.isDesktop(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // AI Narrative Summary
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
+          padding: EdgeInsets.symmetric(horizontal: isDesktop ? 0 : 24),
           child: Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
@@ -340,45 +348,40 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                   children: [
                     const Icon(Icons.auto_awesome_rounded, color: AppTheme.peach, size: 18),
                     const SizedBox(width: 10),
-                    Text('CITY AI RESPONSE', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11, color: Colors.grey.shade700, letterSpacing: 1.0)),
+                    Text('MOVA AI RESPONSE', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11, color: Colors.grey.shade700, letterSpacing: 1.0)),
                   ],
                 ),
                 const SizedBox(height: 12),
-                Text(
-                  results.aiSummary,
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, height: 1.5, color: Colors.black87),
-                ),
+                Text(results.aiSummary, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, height: 1.5, color: Colors.black87)),
               ],
             ),
           ),
         ),
-
         const SizedBox(height: 32),
-
         // Results Section
-        if (results.cityMallResults.isNotEmpty) ...[
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-            child: Text('Available on City Mall', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
+        if (results.movaResults.isNotEmpty) ...[
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: isDesktop ? 0 : 24, vertical: 8),
+            child: const Text('Available on Mova', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: EdgeInsets.symmetric(horizontal: isDesktop ? 0 : 12),
             child: GridView.builder(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                childAspectRatio: 0.72,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: isDesktop ? 3 : 2,
+                childAspectRatio: isDesktop ? 0.78 : 0.72,
                 crossAxisSpacing: 12,
                 mainAxisSpacing: 12,
               ),
-              itemCount: results.cityMallResults.length,
-              itemBuilder: (context, index) => _buildProductCard(results.cityMallResults[index]),
+              itemCount: results.movaResults.length,
+              itemBuilder: (context, index) => _buildProductCard(results.movaResults[index]),
             ),
           ),
         ],
 
-        if (results.cityMallResults.isEmpty)
+        if (results.movaResults.isEmpty)
            Padding(
             padding: const EdgeInsets.all(40),
             child: Center(
@@ -386,7 +389,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                 children: [
                   const Icon(Icons.search_off_rounded, size: 48, color: Colors.grey),
                   const SizedBox(height: 16),
-                  const Text('No exact matches on City Mall', style: TextStyle(fontWeight: FontWeight.w800, color: Colors.grey)),
+                  const Text('No exact matches on Mova', style: TextStyle(fontWeight: FontWeight.w800, color: Colors.grey)),
                   const SizedBox(height: 8),
                   TextButton(
                     onPressed: () => setState(() => _searchResult = null), 
@@ -452,17 +455,18 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(result.title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13, height: 1.2), maxLines: 2, overflow: TextOverflow.ellipsis),
-                  const SizedBox(height: 4),
-                  Text(result.price ?? 'Price on ask', style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w900, fontSize: 14)),
-                  const SizedBox(height: 6),
                   Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Icon(Icons.storefront_rounded, size: 10, color: Colors.grey),
+                      _buildMatchBadge(result.matchType),
                       const SizedBox(width: 4),
                       Expanded(child: Text(result.sourceName, style: const TextStyle(fontSize: 10, color: Colors.grey, fontWeight: FontWeight.w700), maxLines: 1, overflow: TextOverflow.ellipsis)),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  Text(result.title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13, height: 1.2), maxLines: 2, overflow: TextOverflow.ellipsis),
+                  const SizedBox(height: 4),
+                  Text(result.price ?? 'Price on ask', style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w900, fontSize: 14)),
                 ],
               ),
             ),
@@ -502,6 +506,39 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
             const Icon(Icons.chevron_right_rounded, color: Colors.grey),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildMatchBadge(MatchType type) {
+    Color color;
+    String label;
+    switch (type) {
+      case MatchType.exact:
+        color = Colors.green;
+        label = 'EXACT MATCH';
+        break;
+      case MatchType.close:
+        color = Colors.blue;
+        label = 'CLOSE MATCH';
+        break;
+      case MatchType.related:
+        color = Colors.orange;
+        label = 'RELATED';
+        break;
+      default:
+        return const SizedBox.shrink();
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: color.withOpacity(0.3)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(color: color, fontSize: 8, fontWeight: FontWeight.w900),
       ),
     );
   }

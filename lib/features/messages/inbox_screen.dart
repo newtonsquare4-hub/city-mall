@@ -104,7 +104,7 @@ class _InboxScreenState extends State<InboxScreen> {
 
   Widget _conversationItem(BuildContext context, Conversation conversation) {
     final other = conversation.otherParticipant;
-    final otherName = other?['name'] ?? other?['full_name'] ?? 'City Mall User';
+    final otherName = other?['name'] ?? other?['full_name'] ?? 'Mova User';
     final otherLogo = other?['logo_url'] ?? 'https://i.pravatar.cc/150?u=${conversation.id}';
     final lastMsg = conversation.lastMessage;
     

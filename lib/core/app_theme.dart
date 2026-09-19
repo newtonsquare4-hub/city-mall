@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 
 class AppTheme {
   // Brand Colors
-  static const Color primary = Color(0xFFE53935); // City Mall Red
-  static const Color teal = Color(0xFF00BFA5);    // City Mall Teal
-  static const Color peach = Color(0xFFFFAB91);   // City Mall Peach
+  static const Color primary = Color(0xFFE53935); // Mova Red
+  static const Color movaYellow = Color(0xFFFFBE3D); // Mova Yellow
+  static const Color teal = Color(0xFF00BFA5);    
+  static const Color peach = Color(0xFFFFAB91);   
   static const Color accent = teal;               // Added for backward compatibility
   static const Color success = Color(0xFF4CAF50);  // Added for backward compatibility
   static const Color error = Color(0xFFD32F2F);    // Added for backward compatibility

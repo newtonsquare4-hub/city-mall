@@ -98,7 +98,7 @@ class _SignupScreenState extends State<SignupScreen> {
           children: [
             const SizedBox(height: 32),
             const Text(
-              'Join City Mall',
+              'Join Mova',
               style: TextStyle(
                 fontSize: 32,
                 fontWeight: FontWeight.w900,

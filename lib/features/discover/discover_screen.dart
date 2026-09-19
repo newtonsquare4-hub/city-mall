@@ -1,11 +1,17 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/app_theme.dart';
+import '../../core/responsive.dart';
 import '../../models/product.dart';
 import '../../models/business.dart';
 import '../profile/business_profile_screen.dart';
 import 'product_detail_screen.dart';
 import '../../services/social_interaction_service.dart';
+import '../../services/cart_service.dart';
+import '../../services/location_service.dart';
+import '../../core/location_hierarchy.dart';
+import '../../widgets/feed_video_player.dart';
+import '../../widgets/cart_icon_button.dart';
 
 class DiscoverScreen extends StatefulWidget {
   const DiscoverScreen({super.key});
@@ -25,6 +31,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   
   String _selectedCategory = 'All';
   String _selectedLocation = 'Kawe';
+  final _locationService = LocationService();
   bool _isLoading = true;
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
@@ -38,6 +45,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   @override
   void initState() {
     super.initState();
+    // Initialize with current location area name
+    final currentLoc = _locationService.getCurrentLocation();
+    _selectedLocation = currentLoc.name.split(',')[0];
     _fetchData();
     _setupRealtime();
     _scrollController.addListener(_onScroll);
@@ -121,7 +131,16 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   Future<void> _fetchDataSilently() async {
     try {
       // Re-fetch without showing full loading indicator
-      final popularRes = await _supabase.from('products').select().eq('location', _selectedLocation).limit(6);
+      var popularQuery = _supabase.from('products').select();
+      final filterValues = LocationHierarchy.getFilterValues(_selectedLocation);
+      if (filterValues.isNotEmpty) {
+        final orFilter = filterValues.map((v) => 'location.ilike.%$v%').join(',');
+        popularQuery = popularQuery.or(orFilter);
+      } else {
+        popularQuery = popularQuery.ilike('location', '%$_selectedLocation%');
+      }
+      final popularRes = await popularQuery.limit(6);
+      
       final trendingRes = await _supabase.from('products').select().order('created_at', ascending: false).limit(6);
       
       var gridQuery = _supabase.from('products').select();
@@ -155,11 +174,18 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     });
     try {
       // 1. Fetch Popular Products (Near Location)
-      final popularRes = await _supabase
-          .from('products')
-          .select()
-          .eq('location', _selectedLocation)
-          .limit(6);
+      var popularQuery = _supabase.from('products').select();
+      
+      final filterValues = LocationHierarchy.getFilterValues(_selectedLocation);
+      if (filterValues.isNotEmpty) {
+        final orFilter = filterValues.map((v) => 'location.ilike.%$v%').join(',');
+        popularQuery = popularQuery.or(orFilter);
+      } else {
+        // Fallback: direct match
+        popularQuery = popularQuery.ilike('location', '%$_selectedLocation%');
+      }
+
+      final popularRes = await popularQuery.limit(6);
       
       // 2. Fetch Suggested Businesses
       List<dynamic> businessesRes = [];
@@ -210,8 +236,74 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
+  Widget _buildDesktopDiscoverHeader() {
+    return Container(
+      decoration: BoxDecoration(color: Colors.white, border: Border(bottom: BorderSide(color: Colors.grey.shade200))),
+      padding: const EdgeInsets.fromLTRB(24, 12, 24, 16),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1280),
+          child: Row(children: [
+            const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text("Discover", style: TextStyle(fontWeight: FontWeight.w900, fontSize: 28, letterSpacing: -1)),
+              Text("Explore marketplace & businesses", style: TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.w600)),
+            ]),
+            const SizedBox(width: 24),
+            Expanded(child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 520), child: _buildSearchBar()))),
+            const SizedBox(width: 16),
+            const CartIconButton(iconColor: Colors.black),
+            const SizedBox(width: 8),
+            Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFFF1F3F5), borderRadius: BorderRadius.circular(12)), child: const Icon(Icons.tune_rounded, size: 20)),
+          ]),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isDesktop = Responsive.isDesktop(context);
+    if (isDesktop) {
+      return Scaffold(
+        backgroundColor: const Color(0xFFF8F9FA),
+        body: Column(children: [
+          // Global DesktopHeader provides Mova + search; keep page-specific filters here
+          Container(color: Colors.white, padding: const EdgeInsets.fromLTRB(24, 16, 24, 4), child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1280), child: Row(children: [const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Discover', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 22, letterSpacing: -0.5)), Text('Products & businesses • real Supabase data', style: TextStyle(color: Colors.grey, fontSize: 12))]), Spacer(), TextButton.icon(onPressed: () => _fetchData(), icon: const Icon(Icons.refresh_rounded, size: 16), label: const Text('Refresh'))])))),
+          Container(color: Colors.white, padding: const EdgeInsets.symmetric(vertical: 10), child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1280), child: _buildCategoryFilters()))),
+          Container(color: Colors.white, padding: const EdgeInsets.only(bottom: 12), child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1280), child: _buildLocationSelector()))),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1280),
+                child: RefreshIndicator(
+                  onRefresh: _fetchData,
+                  color: AppTheme.primary,
+                  child: CustomScrollView(
+                    controller: _scrollController,
+                    physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                    slivers: [
+                      if (_isLoading) const SliverFillRemaining(hasScrollBody: false, child: Center(child: CircularProgressIndicator()))
+                      else ...[
+                        SliverToBoxAdapter(child: _buildSectionHeader(title: "Popular near you", icon: Icons.whatshot_rounded, onSeeAll: () {})),
+                        SliverToBoxAdapter(child: _buildHorizontalProductList(_popularProducts)),
+                        SliverToBoxAdapter(child: _buildSectionHeader(title: "Businesses you may like", icon: Icons.storefront_rounded, onSeeAll: () {})),
+                        SliverToBoxAdapter(child: _buildHorizontalBusinessList()),
+                        SliverToBoxAdapter(child: _buildSectionHeader(title: "Trending right now", icon: Icons.trending_up_rounded, onSeeAll: () {})),
+                        SliverToBoxAdapter(child: _buildHorizontalProductList(_trendingProducts)),
+                        SliverPadding(padding: const EdgeInsets.fromLTRB(24, 24, 24, 8), sliver: SliverToBoxAdapter(child: Text(_selectedCategory == "All" ? "Explore everything" : "Best of $_selectedCategory", style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900)))),
+                        if (_allProducts.isEmpty) SliverFillRemaining(hasScrollBody: false, child: _buildEmptyState())
+                        else SliverPadding(padding: const EdgeInsets.symmetric(horizontal: 24), sliver: SliverGrid(gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 4, crossAxisSpacing: 16, mainAxisSpacing: 20, childAspectRatio: 0.68), delegate: SliverChildBuilderDelegate((context, index) { if (index >= _allProducts.length) return _isFetchingMore ? _buildGridPaginationLoading() : const SizedBox(height: 40); final pid = _allProducts[index].id; return _DiscoverProductCard(key: ValueKey("discover_$pid"), product: _allProducts[index], onImageError: () { if (mounted) setState(() => _allProducts.removeWhere((p) => p.id == pid)); }); }, childCount: _allProducts.length + 1))),
+                        const SliverToBoxAdapter(child: SizedBox(height: 40)),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ]),
+      );
+    }
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
@@ -228,6 +320,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ),
         ),
         actions: [
+          const CartIconButton(iconColor: Colors.black),
           IconButton(
             icon: const Icon(Icons.notifications_none_rounded, color: Colors.black, size: 28),
             onPressed: () {},
@@ -436,22 +529,25 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
       child: Row(
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF1F3F5),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.location_on_rounded, size: 16, color: Colors.black87),
-                const SizedBox(width: 6),
-                Text(
-                  'Near you • $_selectedLocation',
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                ),
-                const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
-              ],
+          GestureDetector(
+            onTap: _showLocationPicker,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F3F5),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.location_on_rounded, size: 16, color: Colors.black87),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Near you • $_selectedLocation',
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                  ),
+                  const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+                ],
+              ),
             ),
           ),
           const Spacer(),
@@ -465,6 +561,61 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  void _onLocationChanged(String newLocation) {
+    if (_selectedLocation == newLocation) return;
+    setState(() {
+      _selectedLocation = newLocation;
+      _isLoading = true;
+    });
+    _fetchData();
+  }
+
+  void _showLocationPicker() {
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const SizedBox(height: 12),
+        Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2))),
+        const SizedBox(height: 16),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 20),
+          child: Align(alignment: Alignment.centerLeft, child: Text('Select Location', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900))),
+        ),
+        const SizedBox(height: 8),
+        Flexible(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.6),
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: LocationHierarchy.selectableLocations.length,
+              itemBuilder: (context, index) {
+                final loc = LocationHierarchy.selectableLocations[index];
+                final isSelected = _selectedLocation == loc;
+                return ListTile(
+                  leading: Icon(Icons.place_rounded, color: isSelected ? AppTheme.primary : Colors.grey.shade400, size: 20),
+                  title: Text(loc, style: TextStyle(fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600, color: isSelected ? AppTheme.primary : Colors.black87)),
+                  trailing: isSelected ? const Icon(Icons.check_rounded, color: AppTheme.primary) : null,
+                  onTap: () {
+                    Navigator.pop(context);
+                    _onLocationChanged(loc);
+                  },
+                );
+              },
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
+    );
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (context) => SafeArea(child: content),
     );
   }
 
@@ -492,6 +643,35 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   }
 
   Widget _buildHorizontalProductList(List<Product> products) {
+    if (products.isEmpty) {
+      return Container(
+        height: 150,
+        margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.grey.shade50,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.grey.shade100),
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.location_off_rounded, color: Colors.grey.shade300, size: 32),
+              const SizedBox(height: 12),
+              Text(
+                'No business near $_selectedLocation',
+                style: TextStyle(color: Colors.grey.shade600, fontSize: 14, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'New businesses are joining every day.',
+                style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return SizedBox(
       height: 320,
       child: ListView.builder(
@@ -579,9 +759,11 @@ class _DiscoverProductCard extends StatefulWidget {
 
 class _DiscoverProductCardState extends State<_DiscoverProductCard> {
   final _socialService = SocialInteractionService();
+  final _cartService = CartService();
   bool _isLiked = false;
   bool _isSaved = false;
   int _likesCount = 0;
+  bool _isAdding = false;
 
   @override
   void initState() {
@@ -653,7 +835,13 @@ class _DiscoverProductCardState extends State<_DiscoverProductCard> {
                     ),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(16),
-                      child: Image.network(
+                      child: widget.product.isVideo
+                          ? FeedVideoPlayer(
+                              videoUrl: widget.product.videoUrl!,
+                              play: true,
+                              onError: widget.onImageError,
+                            )
+                          : Image.network(
                       widget.product.imageUrl,
                       fit: BoxFit.cover,
                       width: double.infinity,
@@ -790,6 +978,27 @@ class _DiscoverProductCardState extends State<_DiscoverProductCard> {
               ),
             ),
           ],
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            height: 34,
+            child: ElevatedButton.icon(
+              onPressed: _isAdding ? null : () async {
+                setState(() => _isAdding = true);
+                try {
+                  await _cartService.addToCart(widget.product);
+                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${widget.product.name} added to cart'), backgroundColor: AppTheme.teal, behavior: SnackBarBehavior.floating, duration: const Duration(seconds: 1)));
+                } catch (e) {
+                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+                } finally {
+                  if (mounted) setState(() => _isAdding = false);
+                }
+              },
+              icon: _isAdding ? const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.shopping_cart_outlined, size: 14),
+              label: Text(_isAdding ? 'Adding...' : 'Add to Cart', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+              style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primary, foregroundColor: Colors.white, elevation: 0, padding: EdgeInsets.zero, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+            ),
+          ),
         ],
       ),
     );

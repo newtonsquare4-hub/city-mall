@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/app_theme.dart';
 import '../../models/product.dart';
+import '../../services/storage_service.dart';
 import '../create/create_screen.dart';
 
 class MyProductsScreen extends StatefulWidget {
@@ -16,7 +17,7 @@ class _MyProductsScreenState extends State<MyProductsScreen> {
   bool _isLoading = true;
   List<Product> _products = [];
 
-  late final RealtimeChannel _myProductsChannel;
+  RealtimeChannel? _myProductsChannel;
 
   @override
   void initState() {
@@ -27,15 +28,18 @@ class _MyProductsScreenState extends State<MyProductsScreen> {
 
   @override
   void dispose() {
-    _supabase.removeChannel(_myProductsChannel);
+    if (_myProductsChannel != null) _supabase.removeChannel(_myProductsChannel!);
     super.dispose();
   }
 
   void _setupRealtime() {
-    _myProductsChannel = _supabase.channel('public:my_products').onPostgresChanges(
+    final userId = _supabase.auth.currentUser?.id;
+    if (userId == null) return;
+    _myProductsChannel = _supabase.channel('public:my_products:$userId').onPostgresChanges(
       event: PostgresChangeEvent.all,
       schema: 'public',
       table: 'products',
+      filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'user_id', value: userId),
       callback: (payload) {
         if (!mounted) return;
         
@@ -46,13 +50,8 @@ class _MyProductsScreenState extends State<MyProductsScreen> {
               _products.removeWhere((p) => p.id == deletedId);
             });
           }
-        } else if (payload.eventType == PostgresChangeEvent.insert || payload.eventType == PostgresChangeEvent.update) {
-          // Check if it belongs to current user
-          final newRecord = payload.newRecord;
-          final userId = _supabase.auth.currentUser?.id;
-          if (newRecord['user_id'] == userId) {
-            _fetchMyProductsSilently();
-          }
+        } else {
+          _fetchMyProductsSilently();
         }
       },
     )..subscribe();
@@ -82,7 +81,10 @@ class _MyProductsScreenState extends State<MyProductsScreen> {
   Future<void> _fetchMyProducts() async {
     try {
       final user = _supabase.auth.currentUser;
-      if (user == null) return;
+      if (user == null) {
+        if (mounted) setState(() => _isLoading = false);
+        return;
+      }
 
       final response = await _supabase
           .from('products')
@@ -119,26 +121,39 @@ class _MyProductsScreenState extends State<MyProductsScreen> {
     );
 
     if (confirmed == true) {
+      // Optimistic UI: remove immediately, no blank card
+      final removed = product;
+      setState(() {
+        _products.removeWhere((p) => p.id == product.id);
+      });
       try {
-        // 1. Delete from DB
-        await _supabase.from('products').delete().eq('id', product.id);
+        // 1. Hard delete from DB — must succeed, otherwise restore
+        await _supabase.from('products').delete().eq('id', product.id).eq('user_id', _supabase.auth.currentUser!.id);
+        // Verify deletion (throws if RLS blocked)
+        final check = await _supabase.from('products').select('id').eq('id', product.id).maybeSingle();
+        if (check != null) throw Exception('Delete blocked by policy');
 
-        // 2. Delete from Storage if it's a Supabase URL
-        if (product.imageUrl.contains('storage/v1/object/public/media/')) {
-          final path = product.imageUrl.split('media/').last;
-          await _supabase.storage.from('media').remove([path]);
-        }
+        // 2. Hard delete media from Storage — never reappear
+        await StorageCleanup.deleteUrls([removed.imageUrl, removed.videoUrl]);
 
-        if (mounted) {
-          setState(() {
-            _products.removeWhere((p) => p.id == product.id);
-          });
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Product deleted')));
-        }
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Product deleted permanently')));
       } catch (e) {
+        // Revert only if DB delete failed — ensure media never reappears if DB succeeded but storage failed (DB is source of truth)
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error deleting: $e')));
-          _fetchMyProducts(); // Refresh if failed
+          // If product still exists in DB, restore card; otherwise keep removed
+          try {
+            final exists = await _supabase.from('products').select('id').eq('id', product.id).maybeSingle();
+            if (exists != null) {
+              setState(() => _products.add(removed));
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Delete failed: $e')));
+            } else {
+              // DB delete succeeded but storage cleanup maybe failed — still success, file will 404 or be orphaned but product never reappears
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Product deleted (media cleanup pending)')));
+            }
+          } catch (_) {
+            setState(() => _products.add(removed));
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Delete failed: $e')));
+          }
         }
       }
     }
@@ -217,18 +232,46 @@ class _MyProductCard extends StatelessWidget {
             children: [
               ClipRRect(
                 borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-                child: Image.network(
-                  product.imageUrl,
-                  height: 200,
-                  width: double.infinity,
-                  fit: BoxFit.cover,
-                  errorBuilder: (context, error, stackTrace) => Container(
-                    height: 200,
-                    width: double.infinity,
-                    color: Colors.grey.shade50,
-                    child: const Icon(Icons.broken_image_outlined, color: Colors.grey),
-                  ),
-                ),
+                child: product.isVideo
+                    ? Stack(
+                        children: [
+                          SizedBox(
+                            height: 200,
+                            width: double.infinity,
+                            child: product.videoUrl != null
+                                ? const Center(child: Icon(Icons.videocam_rounded, size: 48, color: Colors.grey))
+                                : const SizedBox(),
+                          ),
+                          // Use thumbnail if available, else video icon; actual video plays in detail
+                          Positioned.fill(
+                            child: Container(
+                              color: Colors.black38,
+                              child: const Center(child: Icon(Icons.play_circle_fill_rounded, size: 48, color: Colors.white)),
+                            ),
+                          ),
+                          Positioned(
+                            top: 12,
+                            left: 12,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
+                              child: const Text('VIDEO', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800)),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Image.network(
+                        product.imageUrl,
+                        height: 200,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) => Container(
+                          height: 200,
+                          width: double.infinity,
+                          color: Colors.grey.shade50,
+                          child: const Icon(Icons.broken_image_outlined, color: Colors.grey),
+                        ),
+                      ),
               ),
               Positioned(
                 top: 12,

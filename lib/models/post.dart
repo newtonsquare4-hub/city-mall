@@ -38,7 +38,7 @@ class Post {
               logoUrl: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=200', 
               category: productData['category'] ?? 'General', 
               location: productData['location'] ?? 'Kawe', 
-              description: 'Independent seller on City Mall.'
+              description: 'Independent seller on Mova.'
             ),
       product: Product.fromMap(productData ?? {}),
       timestamp: map['created_at'] ?? '',

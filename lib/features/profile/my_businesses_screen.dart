@@ -26,7 +26,10 @@ class _MyBusinessesScreenState extends State<MyBusinessesScreen> {
   Future<void> _fetchMyBusinesses() async {
     try {
       final user = _supabase.auth.currentUser;
-      if (user == null) return;
+      if (user == null) {
+        if (mounted) setState(() => _isLoading = false);
+        return;
+      }
 
       final response = await _supabase
           .from('businesses')
@@ -41,6 +44,7 @@ class _MyBusinessesScreenState extends State<MyBusinessesScreen> {
       }
     } catch (e) {
       if (mounted) setState(() => _isLoading = false);
+      debugPrint('Error fetching my businesses: $e');
     }
   }
 
@@ -76,9 +80,14 @@ class _MyBusinessesScreenState extends State<MyBusinessesScreen> {
                   itemBuilder: (context, index) {
                     final business = _businesses[index];
                     return ListTile(
-                      leading: CircleAvatar(backgroundImage: NetworkImage(business.logoUrl)),
+                      leading: CircleAvatar(
+                        backgroundColor: Colors.grey.shade100,
+                        backgroundImage: business.logoUrl.isNotEmpty ? NetworkImage(business.logoUrl) : null,
+                        onBackgroundImageError: business.logoUrl.isNotEmpty ? (_, __) {} : null,
+                        child: business.logoUrl.isEmpty ? Text(business.name.isNotEmpty ? business.name[0].toUpperCase() : '?') : null,
+                      ),
                       title: Text(business.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: Text(business.category),
+                      subtitle: Text(business.category.isNotEmpty ? business.category : 'General'),
                       trailing: const Icon(Icons.edit_outlined),
                       onTap: () async {
                         await Navigator.push(
@@ -102,7 +111,7 @@ class _MyBusinessesScreenState extends State<MyBusinessesScreen> {
           const SizedBox(height: 24),
           const Text('No businesses yet', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
           const SizedBox(height: 8),
-          const Text('Register your shop to start selling on City Mall.', style: TextStyle(color: Colors.grey)),
+          const Text('Register your shop to start selling on Mova.', style: TextStyle(color: Colors.grey)),
           const SizedBox(height: 32),
           ElevatedButton(
             onPressed: () async {

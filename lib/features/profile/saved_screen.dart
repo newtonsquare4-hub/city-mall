@@ -58,79 +58,92 @@ class _SavedScreenState extends State<SavedScreen> {
         ),
         title: const Text('Saved Products', style: TextStyle(fontWeight: FontWeight.w900, color: Colors.black)),
       ),
-      body: _isLoading 
-          ? const Center(child: CircularProgressIndicator())
-          : _savedProducts.isEmpty 
-              ? _buildEmptyState()
-              : GridView.builder(
-                  padding: const EdgeInsets.all(24),
-                  physics: const BouncingScrollPhysics(),
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    childAspectRatio: 0.65,
-                    crossAxisSpacing: 16,
-                    mainAxisSpacing: 16,
-                  ),
-                  itemCount: _savedProducts.length,
-                  itemBuilder: (context, index) {
-                    final product = _savedProducts[index];
-                    return GestureDetector(
-                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => ProductDetailScreen(product: product))),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: AppTheme.surface,
-                          borderRadius: BorderRadius.circular(24),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Stack(
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-                                    child: Image.network(
-                                      product.imageUrl, 
-                                      fit: BoxFit.cover, 
-                                      width: double.infinity,
-                                      errorBuilder: (context, error, stackTrace) => Container(
-                                        color: Colors.grey.shade50,
-                                        child: const Center(child: Icon(Icons.broken_image_outlined, color: Colors.grey)),
+      body: RefreshIndicator(
+        onRefresh: _fetchSavedProducts,
+        color: AppTheme.primary,
+        child: _isLoading 
+            ? const Center(child: CircularProgressIndicator(color: AppTheme.primary))
+            : _savedProducts.isEmpty 
+                ? _buildEmptyState()
+                : GridView.builder(
+                    padding: const EdgeInsets.all(24),
+                    physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 2,
+                      childAspectRatio: 0.65,
+                      crossAxisSpacing: 16,
+                      mainAxisSpacing: 16,
+                    ),
+                    itemCount: _savedProducts.length,
+                    itemBuilder: (context, index) {
+                      final product = _savedProducts[index];
+                      return GestureDetector(
+                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => ProductDetailScreen(product: product))),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: AppTheme.surface,
+                            borderRadius: BorderRadius.circular(24),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Stack(
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                                      child: product.isVideo
+                                          ? Stack(
+                                              fit: StackFit.expand,
+                                              children: [
+                                                Container(color: Colors.black87, child: const Center(child: Icon(Icons.videocam_rounded, color: Colors.white70, size: 36))),
+                                                Center(child: Container(padding: const EdgeInsets.all(8), decoration: const BoxDecoration(color: Colors.black45, shape: BoxShape.circle), child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 24))),
+                                                Positioned(top: 8, left: 8, child: Container(padding: const EdgeInsets.symmetric(horizontal:6, vertical:2), decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)), child: const Text('VIDEO', style: TextStyle(color: Colors.white, fontSize:9, fontWeight: FontWeight.w800)))),
+                                              ],
+                                            )
+                                          : Image.network(
+                                              product.imageUrl,
+                                              fit: BoxFit.cover,
+                                              width: double.infinity,
+                                              errorBuilder: (context, error, stackTrace) => Container(
+                                                color: Colors.grey.shade50,
+                                                child: const Center(child: Icon(Icons.broken_image_outlined, color: Colors.grey)),
+                                              ),
+                                            ),
+                                    ),
+                                    Positioned(
+                                      top: 12,
+                                      right: 12,
+                                      child: Container(
+                                        padding: const EdgeInsets.all(6),
+                                        decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                                        child: const Icon(Icons.bookmark_rounded, color: AppTheme.teal, size: 16),
                                       ),
                                     ),
-                                  ),
-                                  Positioned(
-                                    top: 12,
-                                    right: 12,
-                                    child: Container(
-                                      padding: const EdgeInsets.all(6),
-                                      decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-                                      child: const Icon(Icons.bookmark_rounded, color: AppTheme.teal, size: 16),
+                                  ],
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(product.name, style: const TextStyle(fontWeight: FontWeight.w800), maxLines: 1),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Tsh ${product.price.toInt().toString().replaceAllMapped(RegExp(r"(\d{1,3})(?=(\d{3})+(?!\d))"), (m) => "${m[1]},")}', 
+                                      style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w900)
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(product.name, style: const TextStyle(fontWeight: FontWeight.w800), maxLines: 1),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    'Tsh ${product.price.toInt().toString().replaceAllMapped(RegExp(r"(\d{1,3})(?=(\d{3})+(?!\d))"), (m) => "${m[1]},")}', 
-                                    style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w900)
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                ),
+                      );
+                    },
+                  ),
+      ),
     );
   }
 

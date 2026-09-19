@@ -1,12 +1,19 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:image_picker/image_picker.dart';
 import '../../core/app_theme.dart';
+import '../../core/responsive.dart';
+import '../../core/location_hierarchy.dart';
 import '../../widgets/product_post_card.dart';
-import '../../widgets/smart_search_container.dart';
 import '../../models/post.dart';
+import 'package:badges/badges.dart' as badges;
+import '../../services/notification_service.dart';
+import '../../services/location_service.dart';
+import '../../services/app_location.dart';
+import '../../widgets/cart_icon_button.dart';
+import '../../widgets/desktop_right_sidebar.dart';
+import '../profile/notifications_screen.dart';
+import 'search_screen.dart';
 import 'ai_assistant_screen.dart';
-import 'smart_search_results_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -17,8 +24,11 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final _supabase = Supabase.instance.client;
+  final _notificationService = NotificationService();
+  final _locationService = LocationService();
   final ScrollController _scrollController = ScrollController();
   String _selectedCategory = 'All';
+  String _selectedLocation = 'Kawe';
   late final RealtimeChannel _productsChannel;
   int? _activeVideoIndex;
   
@@ -32,13 +42,24 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _selectedLocation = AppLocation.selected.value;
+    AppLocation.selected.addListener(_onAppLocationChanged);
     _fetchInitialPosts();
     _setupRealtime();
     _scrollController.addListener(_onScroll);
   }
 
+  void _onAppLocationChanged() {
+    final v = AppLocation.selected.value;
+    if (v != _selectedLocation) {
+      setState(() => _selectedLocation = v);
+      _fetchInitialPosts();
+    }
+  }
+
   @override
   void dispose() {
+    AppLocation.selected.removeListener(_onAppLocationChanged);
     _supabase.removeChannel(_productsChannel);
     _scrollController.dispose();
     super.dispose();
@@ -49,17 +70,6 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!_isFetchingMore && _hasMore) {
         _fetchMorePosts();
       }
-    }
-
-    // Video Visibility logic
-    const itemHeight = 620.0;
-    final offset = _scrollController.offset;
-    final index = (offset / itemHeight).round();
-    
-    if (_activeVideoIndex != index) {
-      setState(() {
-        _activeVideoIndex = index;
-      });
     }
   }
 
@@ -117,6 +127,17 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_selectedCategory != 'All') {
       query = query.eq('category', _selectedCategory);
     }
+
+    // Location-aware filtering (dynamic, not hard-coded)
+    if (_selectedLocation != 'All') {
+      final filterValues = LocationHierarchy.getFilterValues(_selectedLocation);
+      if (filterValues.isNotEmpty) {
+        final orFilter = filterValues.map((v) => 'location.ilike.%$v%').join(',');
+        query = query.or(orFilter);
+      } else {
+        query = query.ilike('location', '%$_selectedLocation%');
+      }
+    }
     
     final response = await query
         .order('created_at', ascending: false)
@@ -141,10 +162,6 @@ class _HomeScreenState extends State<HomeScreen> {
             });
           }
         } else if (payload.eventType == PostgresChangeEvent.insert) {
-          // For inserts, we could just add to the top if we are at the top, 
-          // but for now, re-fetching is safer for pagination consistency.
-          // However, user said do NOT refetch unnecessarily.
-          // Let's at least not show loading state.
           _fetchInitialPostsSilently();
         } else {
           _fetchInitialPostsSilently();
@@ -158,9 +175,6 @@ class _HomeScreenState extends State<HomeScreen> {
       final posts = await _fetchPostsFromSupabase(0);
       if (mounted) {
         setState(() {
-          // Merge logic or replace first page
-          // For now, replacing first page and keeping the rest might be complex with pagination.
-          // But to avoid full screen flicker, we just update the list.
           _posts = posts; 
           _currentPage = 0;
           if (posts.length < _pageSize) _hasMore = false;
@@ -171,36 +185,168 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _onSearch(String query) {
-    if (query.trim().isEmpty) return;
-    Navigator.push(
-      context, 
-      MaterialPageRoute(
-        builder: (context) => SmartSearchResultsScreen(query: query)
-      )
-    );
+  void _onLocationChanged(String newLocation) {
+    if (_selectedLocation == newLocation) return;
+    AppLocation.set(newLocation);
+    setState(() {
+      _selectedLocation = newLocation;
+      _isLoading = true;
+    });
+    _fetchInitialPosts();
   }
 
-  Future<void> _onImageUpload() async {
-    final picker = ImagePicker();
-    final image = await picker.pickImage(source: ImageSource.gallery);
-    
-    if (image != null) {
-      if (mounted) {
-        Navigator.push(
-          context, 
-          MaterialPageRoute(
-            builder: (context) => SmartSearchResultsScreen(
-              query: '', 
-            )
-          )
-        );
-      }
+  void _showLocationPicker() {
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const SizedBox(height: 12),
+        Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2))),
+        const SizedBox(height: 16),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 20),
+          child: Align(alignment: Alignment.centerLeft, child: Text('Select Location', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900))),
+        ),
+        const SizedBox(height: 8),
+        Flexible(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.6),
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: LocationHierarchy.selectableLocations.length,
+              itemBuilder: (context, index) {
+                final loc = LocationHierarchy.selectableLocations[index];
+                final isSelected = _selectedLocation == loc;
+                return ListTile(
+                  leading: Icon(Icons.place_rounded, color: isSelected ? AppTheme.primary : Colors.grey.shade400, size: 20),
+                  title: Text(loc, style: TextStyle(fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600, color: isSelected ? AppTheme.primary : Colors.black87)),
+                  trailing: isSelected ? const Icon(Icons.check_rounded, color: AppTheme.primary) : null,
+                  onTap: () {
+                    Navigator.pop(context);
+                    _onLocationChanged(loc);
+                  },
+                );
+              },
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
+    );
+
+    if (Responsive.isDesktop(context)) {
+      showDialog(
+        context: context,
+        builder: (ctx) => Dialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: content),
+          ),
+        ),
+      );
+      return;
     }
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (context) => SafeArea(child: content),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDesktop = Responsive.isDesktop(context);
+    final isWide = Responsive.isWideDesktop(context);
+    if (isDesktop) {
+      return Scaffold(
+        backgroundColor: const Color(0xFFF8F9FA),
+        body: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Center feed
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: _fetchInitialPosts,
+                color: AppTheme.primary,
+                child: CustomScrollView(
+                  controller: _scrollController,
+                  physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Container(
+                        color: Colors.white,
+                        padding: const EdgeInsets.fromLTRB(24, 12, 24, 10),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 680),
+                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              _buildLocationChip(),
+                              const SizedBox(height: 10),
+                              _buildCategoryBar(),
+                            ]),
+                          ),
+                        ),
+                      ),
+                    ),
+                    SliverPersistentHeader(
+                      pinned: true,
+                      delegate: _StickyCategoryDelegate(
+                        child: Container(color: Colors.white, padding: const EdgeInsets.symmetric(vertical: 8), child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 680), child: _buildCategoryBar()))),
+                      ),
+                    ),
+                    if (_isLoading)
+                      SliverFillRemaining(child: _buildLoadingState())
+                    else if (_posts.isEmpty)
+                      SliverFillRemaining(child: _buildEmptyState())
+                    else
+                      SliverToBoxAdapter(
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 680),
+                            child: ListView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: _posts.length + 1,
+                              itemBuilder: (context, index) {
+                                if (index >= _posts.length) {
+                                  return _isFetchingMore ? _buildPaginationLoading() : const SizedBox(height: 80);
+                                }
+                                final postId = _posts[index].product.id;
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: DesktopCard(
+                                    radius: 16,
+                                    padding: EdgeInsets.zero,
+                                    child: ProductPostCard(
+                                      key: ValueKey('post_$postId'),
+                                      post: _posts[index],
+                                      index: index,
+                                      playVideo: false,
+                                      onImageError: () {
+                                        if (mounted) setState(() => _posts.removeWhere((p) => p.product.id == postId));
+                                      },
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            if (isWide)
+              DesktopRightSidebar(selectedLocation: _selectedLocation, onLocationTap: _showLocationPicker),
+          ],
+        ),
+      );
+    }
+    // Mobile
     return Scaffold(
       backgroundColor: Colors.white,
       body: RefreshIndicator(
@@ -210,124 +356,31 @@ class _HomeScreenState extends State<HomeScreen> {
           controller: _scrollController,
           physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
           slivers: [
-            // 1. Premium Header
             SliverAppBar(
               floating: true,
+              pinned: false,
               backgroundColor: Colors.white,
               elevation: 0,
               scrolledUnderElevation: 0,
-              centerTitle: false,
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        'City Mall',
-                        style: TextStyle(
-                          fontSize: 28, 
-                          fontWeight: FontWeight.w900, 
-                          letterSpacing: -1.2,
-                          color: AppTheme.primary,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(Icons.shopping_bag_rounded, color: AppTheme.primary, size: 24),
-                    ],
-                  ),
-                  const Text(
-                    'Shop • Connect • Support Local',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.grey,
-                      letterSpacing: 0.2,
-                    ),
-                  ),
-                ],
-              ),
-              actions: [
-                IconButton(
-                  icon: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: AppTheme.peach.withOpacity(0.1),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.auto_awesome_rounded, color: AppTheme.peach, size: 24),
-                  ),
-                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const AiAssistantScreen())),
-                ),
-                Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.notifications_none_rounded, color: Colors.black, size: 26),
-                      onPressed: () {},
-                    ),
-                    Positioned(
-                      right: 12,
-                      top: 12,
-                      child: Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: const BoxDecoration(color: AppTheme.primary, shape: BoxShape.circle),
-                        child: const Text('3', style: TextStyle(color: Colors.white, fontSize: 7, fontWeight: FontWeight.bold)),
-                      ),
-                    ),
-                  ],
-                ),
-                IconButton(
-                  icon: const Icon(Icons.search_rounded, color: Colors.black, size: 26),
-                  onPressed: () => _onSearch(' '), // Open search
-                ),
-                const SizedBox(width: 8),
-              ],
+              toolbarHeight: 62,
+              automaticallyImplyLeading: false,
+              titleSpacing: 0,
+              title: _buildMobileHeaderTitle(),
+              actions: _buildMobileHeaderActions(),
             ),
-
-            // 2. Location Indicator (Subtle)
             SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Row(
-                  children: [
-                    const Icon(Icons.location_on_rounded, size: 14, color: AppTheme.primary),
-                    const SizedBox(width: 4),
-                    const Text(
-                      'Kawe, Dar es Salaam',
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: Colors.black87),
-                    ),
-                    const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: Colors.black54),
-                  ],
-                ),
+              child: Container(
+                color: Colors.white,
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: _buildLocationChip(),
               ),
             ),
-
-            // 3. Persistent Category Selector (Modern Pill Style)
             SliverPersistentHeader(
               pinned: true,
               delegate: _StickyCategoryDelegate(
-                child: Container(
-                  color: Colors.white,
-                  height: 60,
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: ListView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    children: [
-                      _categoryChip('All', null),
-                      _categoryChip('Food', Icons.restaurant_rounded),
-                      _categoryChip('Fashion', Icons.checkroom_rounded),
-                      _categoryChip('Electronics', Icons.devices_rounded),
-                      _categoryChip('Beauty', Icons.spa_rounded),
-                      _categoryChip('Home', Icons.home_rounded),
-                    ],
-                  ),
-                ),
+                child: Container(color: Colors.white, padding: const EdgeInsets.symmetric(vertical: 8), child: _buildCategoryBar()),
               ),
             ),
-
-            // 4. Feed
             if (_isLoading)
               SliverFillRemaining(child: _buildLoadingState())
             else if (_posts.isEmpty)
@@ -342,15 +395,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     final postId = _posts[index].product.id;
                     return ProductPostCard(
                       key: ValueKey('post_$postId'),
-                      post: _posts[index], 
+                      post: _posts[index],
                       index: index,
                       playVideo: _activeVideoIndex == index,
                       onImageError: () {
-                        if (mounted) {
-                          setState(() {
-                            _posts.removeWhere((p) => p.product.id == postId);
-                          });
-                        }
+                        if (mounted) setState(() => _posts.removeWhere((p) => p.product.id == postId));
                       },
                     );
                   },
@@ -359,6 +408,169 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  // Mobile header title: Mova logo + tagline
+  Widget _buildMobileHeaderTitle() {
+    return Padding(
+      padding: const EdgeInsets.only(left: 16),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(7),
+            decoration: BoxDecoration(color: AppTheme.primary, borderRadius: BorderRadius.circular(10)),
+            child: const Icon(Icons.shopping_bag_rounded, color: Colors.white, size: 16),
+          ),
+          const SizedBox(width: 8),
+          const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text('Mova', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, letterSpacing: -0.8, color: AppTheme.primary, height: 1)),
+              Text('Shop • Connect • Support', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: Colors.grey, letterSpacing: 0.2, height: 1)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _buildMobileHeaderActions() {
+    return [
+      _headerIcon(
+        icon: Icons.auto_awesome_rounded,
+        bg: AppTheme.peach.withValues(alpha: 0.12),
+        color: AppTheme.peach,
+        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const AiAssistantScreen())),
+      ),
+      const SizedBox(width: 4),
+      StreamBuilder<int>(
+        stream: _notificationService.watchUnreadCount(),
+        builder: (context, snapshot) {
+          final count = snapshot.data ?? 0;
+          return badges.Badge(
+            position: badges.BadgePosition.topEnd(top: 2, end: 2),
+            showBadge: count > 0,
+            badgeContent: Text(count > 99 ? '99+' : count.toString(), style: const TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.bold)),
+            badgeStyle: const badges.BadgeStyle(badgeColor: AppTheme.primary, padding: EdgeInsets.all(4)),
+            child: _headerIcon(icon: Icons.notifications_none_rounded, onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationsScreen()))),
+          );
+        },
+      ),
+      const SizedBox(width: 4),
+      const CartIconButton(iconColor: Colors.black87),
+      const SizedBox(width: 4),
+      _headerIcon(icon: Icons.search_rounded, onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SearchScreen()))),
+      const SizedBox(width: 12),
+    ];
+  }
+
+  Widget _buildDesktopHeader() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(color: AppTheme.primary, borderRadius: BorderRadius.circular(10)),
+            child: const Icon(Icons.shopping_bag_rounded, color: Colors.white, size: 18),
+          ),
+          const SizedBox(width: 10),
+          const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Mova', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, letterSpacing: -0.8, color: AppTheme.primary, height: 1)),
+              Text('Shop • Connect • Support', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Colors.grey, letterSpacing: 0.2)),
+            ],
+          ),
+          const Spacer(),
+          _headerIcon(icon: Icons.auto_awesome_rounded, bg: AppTheme.peach.withValues(alpha: 0.1), color: AppTheme.peach, onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => const AiAssistantScreen()))),
+          const SizedBox(width: 8),
+          StreamBuilder<int>(
+            stream: _notificationService.watchUnreadCount(),
+            builder: (context, snapshot) {
+              final count = snapshot.data ?? 0;
+              return badges.Badge(
+                position: badges.BadgePosition.topEnd(top: 2, end: 2),
+                showBadge: count > 0,
+                badgeContent: Text(count.toString(), style: const TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.bold)),
+                badgeStyle: const badges.BadgeStyle(badgeColor: AppTheme.primary, padding: EdgeInsets.all(4)),
+                child: _headerIcon(icon: Icons.notifications_none_rounded, onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationsScreen()))),
+              );
+            },
+          ),
+          const SizedBox(width: 8),
+          const CartIconButton(iconColor: Colors.black87),
+          const SizedBox(width: 8),
+          _headerIcon(icon: Icons.search_rounded, onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SearchScreen()))),
+        ],
+      ),
+    );
+  }
+
+  Widget _headerIcon({required IconData icon, Color? bg, Color? color, required VoidCallback onTap}) {
+    final effectiveBg = bg ?? const Color(0xFFF1F3F5);
+    final effectiveColor = color ?? Colors.black87;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        width: 36,
+        height: 36,
+        decoration: BoxDecoration(color: effectiveBg, borderRadius: BorderRadius.circular(12)),
+        child: Icon(icon, size: 20, color: effectiveColor),
+      ),
+    );
+  }
+
+  Widget _buildLocationChip() {
+    return InkWell(
+      onTap: _showLocationPicker,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(color: const Color(0xFFF1F3F5), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey.shade200)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.location_on_rounded, size: 14, color: AppTheme.primary),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                _selectedLocation == 'All' ? 'All Tanzania' : _selectedLocation,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: Colors.black87),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 4),
+            const Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: Colors.black54),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCategoryBar() {
+    final isDesktop = Responsive.isDesktop(context);
+    return SizedBox(
+      height: 40,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.symmetric(horizontal: isDesktop ? 24 : 16),
+        physics: const BouncingScrollPhysics(),
+        children: [
+          _categoryChip('All', null),
+          _categoryChip('Food', Icons.restaurant_rounded),
+          _categoryChip('Fashion', Icons.checkroom_rounded),
+          _categoryChip('Electronics', Icons.devices_rounded),
+          _categoryChip('Beauty', Icons.spa_rounded),
+          _categoryChip('Services', Icons.handyman_rounded),
+          _categoryChip('Home', Icons.home_rounded),
+          const SizedBox(width: 8),
+        ],
       ),
     );
   }
@@ -373,108 +585,83 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _categoryChip(String label, IconData? icon) {
     final isSelected = _selectedCategory == label;
-    return GestureDetector(
-      onTap: () {
-        if (_selectedCategory != label) {
-          setState(() => _selectedCategory = label);
-          _fetchInitialPosts();
-        }
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        margin: const EdgeInsets.only(right: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelected ? AppTheme.primary : const Color(0xFFF1F3F5),
-          borderRadius: BorderRadius.circular(100),
-          border: Border.all(
-            color: isSelected ? AppTheme.primary : Colors.grey.shade200,
-            width: 1,
-          ),
-          boxShadow: isSelected ? [
-            BoxShadow(
-              color: AppTheme.primary.withOpacity(0.2),
-              blurRadius: 8,
-              offset: const Offset(0, 4),
-            )
-          ] : null,
-        ),
-        alignment: Alignment.center,
-        child: Row(
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        selected: isSelected,
+        onSelected: (_) {
+          if (_selectedCategory != label) {
+            setState(() => _selectedCategory = label);
+            _fetchInitialPosts();
+          }
+        },
+        label: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (icon != null) ...[
-              Icon(
-                icon, 
-                size: 16, 
-                color: isSelected ? Colors.white : Colors.black87,
-              ),
-              const SizedBox(width: 8),
+              Icon(icon, size: 14, color: isSelected ? Colors.white : Colors.black87),
+              const SizedBox(width: 6),
             ],
-            Text(
-              label,
-              style: TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: 13,
-                color: isSelected ? Colors.white : Colors.black87,
-              ),
-            ),
+            Text(label, style: TextStyle(fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600, fontSize: 13, color: isSelected ? Colors.white : Colors.black87)),
           ],
         ),
+        backgroundColor: const Color(0xFFF1F3F5),
+        selectedColor: AppTheme.primary,
+        checkmarkColor: Colors.white,
+        side: BorderSide(color: isSelected ? AppTheme.primary : Colors.grey.shade200),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(100)),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.compact,
       ),
     );
   }
 
   Widget _buildLoadingState() {
+    final isDesktop = Responsive.isDesktop(context);
+    final count = isDesktop ? 2 : 2;
     return ListView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
-      itemCount: 2,
+      itemCount: count,
       itemBuilder: (context, index) => Padding(
-        padding: const EdgeInsets.only(bottom: 24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Header Skeleton
-            ListTile(
-              leading: CircleAvatar(backgroundColor: Colors.grey.shade100, radius: 20),
-              title: Container(height: 12, width: 100, decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(4))),
-              subtitle: Container(height: 8, width: 60, decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(4))),
-            ),
-            // Media Skeleton
-            AspectRatio(
-              aspectRatio: 1,
-              child: Container(color: Colors.grey.shade50),
-            ),
-            // Actions Skeleton
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  CircleAvatar(backgroundColor: Colors.grey.shade100, radius: 14),
-                  const SizedBox(width: 12),
-                  CircleAvatar(backgroundColor: Colors.grey.shade100, radius: 14),
-                  const SizedBox(width: 12),
-                  CircleAvatar(backgroundColor: Colors.grey.shade100, radius: 14),
-                ],
-              ),
-            ),
-            // Content Skeleton
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Column(
+        padding: EdgeInsets.only(bottom: isDesktop ? 12 : 24),
+        child: isDesktop
+            ? Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 620),
+                  child: DesktopCard(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: CircleAvatar(backgroundColor: Colors.grey.shade100, radius: 18),
+                          title: Container(height: 10, width: 120, decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(4))),
+                          subtitle: Container(height: 8, width: 80, decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(4))),
+                        ),
+                        AspectRatio(aspectRatio: 1, child: Container(decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(12)))),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+            : Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(height: 14, width: 200, decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(4))),
-                  const SizedBox(height: 8),
-                  Container(height: 10, width: double.infinity, decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(4))),
-                  const SizedBox(height: 4),
-                  Container(height: 10, width: 250, decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(4))),
+                  ListTile(
+                    leading: CircleAvatar(backgroundColor: Colors.grey.shade100, radius: 20),
+                    title: Container(height: 12, width: 100, decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(4))),
+                    subtitle: Container(height: 8, width: 60, decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(4))),
+                  ),
+                  AspectRatio(aspectRatio: 1, child: Container(color: Colors.grey.shade50)),
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(children: [CircleAvatar(backgroundColor: Colors.grey.shade100, radius: 14), const SizedBox(width: 12), CircleAvatar(backgroundColor: Colors.grey.shade100, radius: 14)]),
+                  ),
                 ],
               ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -488,75 +675,31 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             Container(
               padding: const EdgeInsets.all(24),
-              decoration: BoxDecoration(
-                color: AppTheme.primary.withOpacity(0.05),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.explore_rounded, size: 60, color: AppTheme.primary),
+              decoration: BoxDecoration(color: AppTheme.primary.withValues(alpha: 0.06), shape: BoxShape.circle),
+              child: const Icon(Icons.explore_rounded, size: 48, color: AppTheme.primary),
             ),
-            const SizedBox(height: 24),
-            const Text(
-              'No posts yet', 
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, letterSpacing: -0.5),
+            const SizedBox(height: 20),
+            Text(
+              _selectedLocation == 'All' ? 'No posts yet' : 'No posts near $_selectedLocation',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, letterSpacing: -0.5),
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Discover local businesses and products on City Mall. Be the first to share something with the community.',
+            Text(
+              'Discover local businesses on Mova. Try a different location or category.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.grey, fontSize: 14, height: 1.4, fontWeight: FontWeight.w500),
+              style: TextStyle(color: Colors.grey.shade600, fontSize: 13, height: 1.4),
             ),
-            const SizedBox(height: 32),
-            ElevatedButton.icon(
-              onPressed: () {},
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Create a post'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.primary,
-                minimumSize: const Size(200, 56),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildErrorState() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(40),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(24),
-              decoration: BoxDecoration(
-                color: Colors.red.shade50,
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.wifi_off_rounded, size: 60, color: Colors.red),
-            ),
-            const SizedBox(height: 24),
-            const Text(
-              "Couldn't load feed", 
-              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 20, letterSpacing: -0.5),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'There was a problem connecting to the server. Please check your connection and try again.', 
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.grey, fontSize: 14, height: 1.4, fontWeight: FontWeight.w500),
-            ),
-            const SizedBox(height: 32),
-            TextButton.icon(
-              onPressed: _fetchInitialPosts, 
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Retry', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
-              style: TextButton.styleFrom(
-                foregroundColor: AppTheme.primary,
-                padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
-              ),
+            const SizedBox(height: 20),
+            OutlinedButton(
+              onPressed: () {
+                setState(() {
+                  _selectedCategory = 'All';
+                  _selectedLocation = 'All';
+                });
+                _fetchInitialPosts();
+              },
+              style: OutlinedButton.styleFrom(side: BorderSide(color: Colors.grey.shade300), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+              child: const Text('Clear filters'),
             ),
           ],
         ),
@@ -569,8 +712,8 @@ class _StickyCategoryDelegate extends SliverPersistentHeaderDelegate {
   _StickyCategoryDelegate({required this.child});
   final Widget child;
 
-  @override double get minExtent => 60;
-  @override double get maxExtent => 60;
+  @override double get minExtent => 56;
+  @override double get maxExtent => 56;
 
   @override
   Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {

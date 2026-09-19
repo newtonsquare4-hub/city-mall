@@ -1,11 +1,11 @@
 {
-    "name": "victory",
-    "short_name": "victory",
+    "name": "mova",
+    "short_name": "mova",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#E53935",
+    "theme_color": "#E53935",
+    "description": "mova — Your local marketplace & social community in one place.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

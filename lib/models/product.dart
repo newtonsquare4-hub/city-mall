@@ -5,6 +5,8 @@ class Product {
   final double price;
   final String imageUrl;
   final String? videoUrl;
+  final String? mediaType;
+  final String? thumbnailUrl;
   final String category;
   final String businessId;
   final String businessName;
@@ -22,6 +24,8 @@ class Product {
     required this.price,
     required this.imageUrl,
     this.videoUrl,
+    this.mediaType,
+    this.thumbnailUrl,
     required this.category,
     required this.businessId,
     required this.businessName,
@@ -34,13 +38,22 @@ class Product {
   });
 
   factory Product.fromMap(Map<String, dynamic> map) {
+    final vUrl = map['video_url']?.toString();
+    final mType = map['media_type']?.toString();
+    // Infer media type if column missing: video_url present => video else image
+    String? inferredType = mType;
+    if (inferredType == null || inferredType.isEmpty) {
+      inferredType = (vUrl != null && vUrl.isNotEmpty) ? 'video' : 'image';
+    }
     return Product(
       id: map['id']?.toString() ?? '',
       name: map['title'] ?? map['name'] ?? '',
       description: map['description'] ?? '',
       price: (map['price'] ?? 0).toDouble(),
       imageUrl: map['image_url'] ?? '',
-      videoUrl: map['video_url'],
+      videoUrl: vUrl,
+      mediaType: inferredType,
+      thumbnailUrl: map['thumbnail_url']?.toString(),
       category: map['category'] ?? '',
       businessId: (map['business_id'] ?? map['user_id'])?.toString() ?? '',
       businessName: map['business_name'] ?? '',
@@ -60,6 +73,8 @@ class Product {
       'price': price,
       'image_url': imageUrl,
       'video_url': videoUrl,
+      'media_type': mediaType,
+      'thumbnail_url': thumbnailUrl,
       'category': category,
       'business_id': businessId,
       'business_name': businessName,
@@ -71,5 +86,5 @@ class Product {
     };
   }
 
-  bool get isVideo => videoUrl != null && videoUrl!.isNotEmpty;
+  bool get isVideo => (mediaType == 'video') || (videoUrl != null && videoUrl!.isNotEmpty);
 }

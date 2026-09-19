@@ -89,7 +89,7 @@ class _SmartSearchResultsScreenState extends State<SmartSearchResultsScreen> {
                           children: [
                             const Icon(Icons.auto_awesome_rounded, color: AppTheme.peach, size: 18),
                             const SizedBox(width: 8),
-                            Text('CITY AI INSIGHT', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11, color: Colors.grey.shade700, letterSpacing: 0.5)),
+                            Text('MOVA AI INSIGHT', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11, color: Colors.grey.shade700, letterSpacing: 0.5)),
                           ],
                         ),
                         const SizedBox(height: 12),
@@ -102,10 +102,10 @@ class _SmartSearchResultsScreenState extends State<SmartSearchResultsScreen> {
                   ),
                 ),
 
-                if (results.cityMallResults.isNotEmpty) ...[
+                if (results.movaResults.isNotEmpty) ...[
                   const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-                    child: Text('On City Mall', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
+                    child: Text('On Mova', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
                   ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -118,8 +118,8 @@ class _SmartSearchResultsScreenState extends State<SmartSearchResultsScreen> {
                         crossAxisSpacing: 12,
                         mainAxisSpacing: 12,
                       ),
-                      itemCount: results.cityMallResults.length,
-                      itemBuilder: (context, index) => _buildProductCard(results.cityMallResults[index]),
+                      itemCount: results.movaResults.length,
+                      itemBuilder: (context, index) => _buildProductCard(results.movaResults[index]),
                     ),
                   ),
                 ],
@@ -175,22 +175,56 @@ class _SmartSearchResultsScreenState extends State<SmartSearchResultsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(result.title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13, height: 1.2), maxLines: 2, overflow: TextOverflow.ellipsis),
-                  const SizedBox(height: 4),
-                  Text(result.price ?? 'Contact for price', style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w900, fontSize: 14)),
-                  const SizedBox(height: 6),
                   Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Icon(Icons.storefront_rounded, size: 10, color: Colors.grey),
+                      _buildMatchBadge(result.matchType),
                       const SizedBox(width: 4),
                       Expanded(child: Text(result.sourceName, style: const TextStyle(fontSize: 10, color: Colors.grey, fontWeight: FontWeight.w700), maxLines: 1, overflow: TextOverflow.ellipsis)),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  Text(result.title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13, height: 1.2), maxLines: 2, overflow: TextOverflow.ellipsis),
+                  const SizedBox(height: 4),
+                  Text(result.price ?? 'Contact for price', style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w900, fontSize: 14)),
                 ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildMatchBadge(MatchType type) {
+    Color color;
+    String label;
+    switch (type) {
+      case MatchType.exact:
+        color = Colors.green;
+        label = 'EXACT MATCH';
+        break;
+      case MatchType.close:
+        color = Colors.blue;
+        label = 'CLOSE MATCH';
+        break;
+      case MatchType.related:
+        color = Colors.orange;
+        label = 'RELATED';
+        break;
+      default:
+        return const SizedBox.shrink();
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: color.withOpacity(0.3)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(color: color, fontSize: 8, fontWeight: FontWeight.w900),
       ),
     );
   }
@@ -236,7 +270,7 @@ class _SmartSearchResultsScreenState extends State<SmartSearchResultsScreen> {
         children: [
           const CircularProgressIndicator(color: AppTheme.primary),
           const SizedBox(height: 24),
-          const Text('Asking City AI...', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
+          const Text('Asking Mova AI...', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18)),
           const SizedBox(height: 8),
           Text('Finding the best matches for you', style: TextStyle(color: Colors.grey.shade600, fontWeight: FontWeight.w500)),
         ],
@@ -255,7 +289,7 @@ class _SmartSearchResultsScreenState extends State<SmartSearchResultsScreen> {
           const Text('No products found', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 20)),
           const SizedBox(height: 8),
           const Text(
-            'We couldn\'t find any matching products on City Mall. Try a different search or browse Discover.', 
+            'We couldn\'t find any matching products on Mova. Try a different search or browse Discover.', 
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.grey, height: 1.4),
           ),
