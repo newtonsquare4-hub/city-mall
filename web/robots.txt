@@ -1,0 +1,5 @@
+# Robots.txt for MovaMarket (https://mova-market.com)
+User-agent: *
+Allow: /
+
+Sitemap: https://mova-market.com/sitemap.xml
